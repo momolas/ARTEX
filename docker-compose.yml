@@ -41,6 +41,7 @@ services:
     # publish the tag this file would pull.
     build:
       context: .
+      target: ${ARTEX_IMAGE_TARGET:-full}
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
         ARTEX_REVISION: ${ARTEX_REVISION:-}

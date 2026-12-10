@@ -15,6 +15,9 @@
 #   artex-runner on an isolated internal: true network artex-task-<id>.
 services:
   artex:
+    build:
+      context: .
+      target: panel
     networks:
       - default
       - runner-net

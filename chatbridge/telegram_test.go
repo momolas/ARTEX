@@ -87,13 +87,22 @@ func TestTelegramValidate(t *testing.T) {
 func TestTelegramValidateRequiresHTTPS(t *testing.T) {
 	tr := telegramTransport{}
 	cfg := map[string]any{"bot_token": testToken, "base_url": "http://bot-api.example.com"}
+	t.Setenv(notify.AllowInsecureHTTPEnv, "")
 	t.Setenv(notify.AllowLocalTargetsEnv, "")
 	if err := tr.Validate(cfg); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("plain http base_url: err = %v, want an https error", err)
 	}
-	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	t.Setenv(notify.AllowInsecureHTTPEnv, "1")
 	if err := tr.Validate(cfg); err != nil {
-		t.Fatalf("plain http with the local opt-in: %v", err)
+		t.Fatalf("plain http with insecure http opt-in: %v", err)
+	}
+	localCfg := map[string]any{"bot_token": testToken, "base_url": "http://127.0.0.1:8080"}
+	if err := tr.Validate(localCfg); err == nil {
+		t.Fatal("loopback base_url should fail without local opt-in")
+	}
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	if err := tr.Validate(localCfg); err != nil {
+		t.Fatalf("loopback base_url with local opt-in: %v", err)
 	}
 }
 

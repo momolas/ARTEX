@@ -162,8 +162,37 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
+# ------------------------------------------------------------- lean panel ---
+# Dedicated non-root control-plane stage for sandbox deployments where all
+# agent execution is delegated to artex-runner (ARTEX_SANDBOX=required).
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS panel
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/*
+RUN groupadd --gid 10001 artex \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app --shell /usr/sbin/nologin artex
+WORKDIR /app
+COPY --from=build /out/artex /app/artex
+COPY start.sh /app/start.sh
+COPY skills/ /app/skills/
+RUN chmod 0755 /app/artex /app/start.sh \
+    && mkdir -p /app/data /app/keys \
+    && chmod 0700 /app/keys \
+    && chown -R 10001:10001 /app \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+ARG ARTEX_VERSION=dev
+ARG ARTEX_REVISION=
+LABEL org.opencontainers.image.title="ARTEX Panel" \
+      org.opencontainers.image.version="${ARTEX_VERSION}" \
+      org.opencontainers.image.revision="${ARTEX_REVISION}"
+USER 10001:10001
+VOLUME ["/app/data", "/app/keys"]
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]
+
 # ---------------------------------------------------------------- runtime ---
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS full
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \

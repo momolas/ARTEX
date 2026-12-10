@@ -204,39 +204,40 @@ func run() int {
 		TrustedProxies:    trustedAddrs,
 	})
 
-	// Agent processes run as the executor identity, never as the server's root (see
-	// server/execpriv.go). An explicit option that cannot be applied stops the start.
-	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
 	if err != nil {
-		slog.Error("[config] resolve exec privilege failed", "err", err)
+		slog.Error("[sandbox] invalid configuration", "err", err)
 		return 1
 	}
-	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
-		slog.Error("[config] prepare exec privilege failed", "err", err)
-		return 1
-	}
-	if err := server.InstallBashShim(priv); err != nil {
-		slog.Error("[config] install bash shim failed", "err", err)
-		return 1
-	}
-	// Tighten an existing key directory before running the isolation self-test:
-	// a host bind mount (typically 0755) masks the image's 0700.
-	// The transcripts and noa archives (whole conversations) too: Norma leaves
-	// them 0755/0644, readable by the executor.
+
+	// Tighten keys, CA key and private transcript/noa directories before checking isolation.
 	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
-	// Before the stores open and any agent runs: check that the isolation above holds
-	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
-	// (or -dev-insecure-no-isolation) is explicitly set.
-	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
-	})
-	if keyLockErr != nil {
-		selfTest = errors.Join(keyLockErr, selfTest)
-	}
 	allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
-	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
+	priv, isolation, err := resolveStartupIsolation(os.Geteuid(), sandboxCfg.Mode, keyLockErr, func() (server.ExecPrivilege, server.IsolationStatus, error) {
+		p, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
+		if err != nil {
+			return server.ExecPrivilege{}, server.IsolationStatus{}, fmt.Errorf("resolve exec privilege failed: %w", err)
+		}
+		if err := server.PrepareExecPrivilege(&p, *dataDir, config.KeyDir(), config.Path()); err != nil {
+			return server.ExecPrivilege{}, server.IsolationStatus{}, fmt.Errorf("prepare exec privilege failed: %w", err)
+		}
+		if err := server.InstallBashShim(p); err != nil {
+			return server.ExecPrivilege{}, server.IsolationStatus{}, fmt.Errorf("install bash shim failed: %w", err)
+		}
+		selfTest := server.IsolationSelfTest(p, server.IsolationTargets{
+			DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		})
+		if keyLockErr != nil {
+			selfTest = errors.Join(keyLockErr, selfTest)
+		}
+		iso, err := server.EnforceIsolation(runtime.GOOS, p, selfTest, allowUnisolated)
+		if err != nil {
+			return server.ExecPrivilege{}, server.IsolationStatus{}, fmt.Errorf("enforce isolation failed: %w", err)
+		}
+		return p, iso, nil
+	})
 	if err != nil {
-		slog.Error("[config] enforce isolation failed", "err", err)
+		slog.Error("[config] startup isolation failed", "err", err)
 		return 1
 	}
 
@@ -265,11 +266,6 @@ func run() int {
 	}
 	server.LogSecurityStartupWarnings(postureCheck)
 
-	sandboxCfg, err := sandbox.PanelConfigFromEnv()
-	if err != nil {
-		slog.Error("[sandbox] invalid configuration", "err", err)
-		return 1
-	}
 	var sandboxClient server.SandboxClient
 	if sandboxCfg.Mode == sandbox.ModeRequired {
 		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
@@ -466,4 +462,19 @@ func envDuration(name string, def time.Duration) time.Duration {
 		return time.Duration(secs) * time.Second
 	}
 	return def
+}
+
+// resolveStartupIsolation handles non-root panel startups under
+// ARTEX_SANDBOX=required (where agent execution runs in artex-runner and
+// key/CA directories remain locked down fail-closed) while preserving the local
+// root executor isolation checks otherwise.
+func resolveStartupIsolation(euid int, sandboxMode string, keyLockErr error, runLocal func() (server.ExecPrivilege, server.IsolationStatus, error)) (server.ExecPrivilege, server.IsolationStatus, error) {
+	if sandboxMode == sandbox.ModeRequired && euid != 0 {
+		if keyLockErr != nil {
+			return server.ExecPrivilege{}, server.IsolationStatus{}, fmt.Errorf("panel key/data lockdown failed: %w", keyLockErr)
+		}
+		slog.Info("[isolation] panel running non-root with ARTEX_SANDBOX=required; agent execution delegated to artex-runner", "uid", euid)
+		return server.ExecPrivilege{}, server.IsolationStatus{Mode: server.IsolationIsolated}, nil
+	}
+	return runLocal()
 }
