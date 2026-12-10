@@ -236,7 +236,10 @@ func (d Database) buildDSN() string {
 	}
 	ssl := d.SSLMode
 	if ssl == "" {
-		ssl = "disable"
+		ssl = "prefer"
+		if isLoopbackDBHost(host) {
+			ssl = "disable"
+		}
 	}
 	u := url.URL{
 		Scheme: "postgres",
@@ -252,6 +255,15 @@ func (d Database) buildDSN() string {
 	}
 	u.RawQuery = url.Values{"sslmode": {ssl}}.Encode()
 	return u.String()
+}
+
+func isLoopbackDBHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(host, "."), "["), "]")))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // isASCIIWord reports whether c matches regex \w ([A-Za-z0-9_]).

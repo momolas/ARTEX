@@ -42,7 +42,7 @@ func TestSSEBearerPreflight(t *testing.T) {
 	r.Header.Set("Origin", "http://example.com")
 	r.Header.Set("Access-Control-Request-Headers", "authorization,last-event-id")
 	w := httptest.NewRecorder()
-	cors(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("preflight reached handler") })).ServeHTTP(w, r)
+	(&Server{}).cors(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("preflight reached handler") })).ServeHTTP(w, r)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("same-origin preflight status=%d", w.Code)
 	}
@@ -58,7 +58,7 @@ func TestSSEBearerPreflight(t *testing.T) {
 	xr.Header.Set("Origin", "http://localhost:3000")
 	xr.Header.Set("Access-Control-Request-Headers", "authorization,last-event-id")
 	xw := httptest.NewRecorder()
-	cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })).ServeHTTP(xw, xr)
+	(&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })).ServeHTTP(xw, xr)
 	if got := xw.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("cross-origin preflight echoed ACAO=%q", got)
 	}

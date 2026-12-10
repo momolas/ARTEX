@@ -155,3 +155,14 @@ func OnRequest(req *Request) error {
 		t.Fatalf("expected 0 loaded hooks after delete, got %d", m.traffic.TamperHooks().Len("request"))
 	}
 }
+
+func TestTamperDryRunDisabledWithoutEnv(t *testing.T) {
+	t.Setenv(traffic.TamperHooksEnabledEnv, "")
+	s := &Server{}
+	req := httptest.NewRequest("POST", "/api/traffic/hooks/dry-run", bytes.NewReader([]byte(`{}`)))
+	rec := httptest.NewRecorder()
+	s.tamperDryRunHook(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("expected 403 when tamper hooks disabled, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}

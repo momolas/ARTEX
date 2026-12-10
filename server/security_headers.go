@@ -22,7 +22,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		// img-src keeps the browser from fetching images off-origin: Markdown from agent
 		// and target text could otherwise beacon data out with an image URL.
-		h.Set("Content-Security-Policy", "frame-ancestors 'self'; img-src 'self' data: blob:")
+		h.Set("Content-Security-Policy", "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:")
 		if s.isHTTPS(r) {
 			// Ignored by browsers over plain HTTP, so it only takes effect behind
 			// the TLS-terminating proxy this deployment is documented to use.

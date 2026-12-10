@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewAPIClientValidation(t *testing.T) {
@@ -162,5 +164,109 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 	if strings.Join(seenPaths, "|") != strings.Join(wantPaths, "|") {
 		t.Fatalf("seen paths = %#v, want %#v", seenPaths, wantPaths)
+	}
+}
+
+func TestNewAPIClientRequiresHTTPSOffLoopbackAndNonEmptyToken(t *testing.T) {
+	if _, err := newAPIClient("http://127.0.0.1:8787", "   "); err == nil {
+		t.Fatal("empty token should be rejected")
+	}
+	if _, err := newAPIClient("http://artex.internal:8787", "tok"); err == nil {
+		t.Fatal("plain http off-loopback should be rejected by default")
+	}
+	if _, err := newAPIClient("https://artex.internal:8787", "tok"); err != nil {
+		t.Fatalf("https off-loopback should be accepted: %v", err)
+	}
+	t.Setenv("ARTEX_ALLOW_INSECURE_HTTP", "1")
+	if _, err := newAPIClient("http://artex.internal:8787", "tok"); err != nil {
+		t.Fatalf("plain http off-loopback should be accepted with opt-in: %v", err)
+	}
+}
+
+func TestMCPReadOnlyModeFiltersAndBlocksMutatingTools(t *testing.T) {
+	var postHits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			postHits++
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	c, err := newAPIClient(ts.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newMCPServerWithOptions(c, true)
+	reqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"d","goal":"g"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"artex_health","arguments":{}}}`,
+	}, "\n") + "\n"
+	var out bytes.Buffer
+	if err := srv.serve(context.Background(), strings.NewReader(reqs), &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d responses: %s", len(lines), out.String())
+	}
+	if strings.Contains(lines[0], "artex_create_task") || strings.Contains(lines[0], "artex_start_finding_retest") {
+		t.Fatalf("read-only tools/list leaked mutating tool: %s", lines[0])
+	}
+	if !strings.Contains(lines[0], "artex_health") {
+		t.Fatalf("read-only tools/list missing artex_health: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "read-only mode") {
+		t.Fatalf("expected read-only rejection on artex_create_task, got %s", lines[1])
+	}
+	if postHits != 0 {
+		t.Fatalf("mutating POST hit API %d times", postHits)
+	}
+	if strings.Contains(lines[2], `"isError":true`) {
+		t.Fatalf("read tool artex_health failed in read-only mode: %s", lines[2])
+	}
+}
+
+func TestMCPNotificationsCancelledAbortsInflightRequest(t *testing.T) {
+	started := make(chan struct{})
+	aborted := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(aborted)
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer ts.Close()
+
+	c, err := newAPIClient(ts.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newMCPServer(c)
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.serve(context.Background(), pr, &out)
+	}()
+
+	_, _ = io.WriteString(pw, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"artex_health\",\"arguments\":{}}}\n")
+	<-started
+	_, _ = io.WriteString(pw, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":42}}\n")
+
+	select {
+	case <-aborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight HTTP request was not aborted after notifications/cancelled")
+	}
+	_ = pw.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("serve failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"id":42`) || !strings.Contains(out.String(), `"isError":true`) {
+		t.Fatalf("expected cancelled tool error response for id 42, got %s", out.String())
 	}
 }

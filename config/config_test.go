@@ -201,3 +201,26 @@ func TestMalformedConfigIsAnError(t *testing.T) {
 		t.Fatal("Load: want a parse error")
 	}
 }
+
+func TestBuildDSNDefaultSSLMode(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		want string
+	}{
+		{"", "disable"},
+		{"127.0.0.1", "disable"},
+		{"localhost", "disable"},
+		{"::1", "disable"},
+		{"postgres.internal", "prefer"},
+		{"10.0.0.5", "prefer"},
+	} {
+		dsn := Database{Host: tc.host, User: "artex", DBName: "artex"}.buildDSN()
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("parse %q: %v", dsn, err)
+		}
+		if got := u.Query().Get("sslmode"); got != tc.want {
+			t.Errorf("host %q: sslmode = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}

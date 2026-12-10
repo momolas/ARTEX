@@ -71,7 +71,7 @@ func (s *Server) searchChatMentions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "searchChatMentions", err)
 		return
 	}
 	writeJSON(w, 200, page)

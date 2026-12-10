@@ -93,6 +93,12 @@ func newHealthSync(ctx context.Context, save func(db.LLMHealth) error, clear fun
 	return h
 }
 
+func (h *healthSync) setRetryAfter(d time.Duration) {
+	h.mu.Lock()
+	h.retryAfter = d
+	h.mu.Unlock()
+}
+
 // FlushLLMHealth waits until the circuit-breaker writer has flushed the ops
 // queued before shutdown. Call it after the server context is cancelled and
 // before the database closes.
@@ -223,7 +229,9 @@ func (h *healthSync) loop(ctx context.Context) {
 	defer close(h.done)
 	for {
 		failed := h.write(h.take())
+		h.mu.Lock()
 		delay := h.retryAfter
+		h.mu.Unlock()
 		if delay <= 0 {
 			delay = time.Second
 		}

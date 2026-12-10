@@ -318,14 +318,14 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 
 	// bare-text: OR across all text fields + arrays
 	if f == "" {
-		p := b.next("%" + e.Value + "%")
+		p := b.next("%" + escapeLikePattern(e.Value) + "%")
 		var parts []string
 		for _, col := range fullTextCols {
-			parts = append(parts, col+" ILIKE "+p)
+			parts = append(parts, col+` ILIKE `+p+` ESCAPE '\'`)
 		}
 		parts = append(parts,
-			"EXISTS (SELECT 1 FROM unnest(technologies) t(v) WHERE v ILIKE "+p+")",
-			"EXISTS (SELECT 1 FROM unnest(bound_domains) t(v) WHERE v ILIKE "+p+")",
+			`EXISTS (SELECT 1 FROM unnest(technologies) t(v) WHERE v ILIKE `+p+` ESCAPE '\')`,
+			`EXISTS (SELECT 1 FROM unnest(bound_domains) t(v) WHERE v ILIKE `+p+` ESCAPE '\')`,
 		)
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
@@ -391,8 +391,8 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "!=":
 			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
 		case "=":
-			p := b.next("%" + e.Value + "%")
-			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
+			p := b.next("%" + escapeLikePattern(e.Value) + "%")
+			return `EXISTS (SELECT 1 FROM unnest(` + col + `) t(v) WHERE v ILIKE ` + p + ` ESCAPE '\')`, nil
 		default:
 			return "", fmt.Errorf("array field %s does not support operator %s", f, e.Op)
 		}
@@ -402,13 +402,13 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if col, ok := knownStringFields[f]; ok {
 		switch e.Op {
 		case "=":
-			return col + " ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + ` ILIKE ` + b.next("%"+escapeLikePattern(e.Value)+"%") + ` ESCAPE '\'`, nil
 		case "==":
 			return col + " = " + b.next(e.Value), nil
 		case "!=":
 			// NOT ILIKE on NULL is NULL, which would also drop the assets that
 			// have no value for the field; they do not match, so keep them.
-			return "(" + col + " IS NULL OR " + col + " NOT ILIKE " + b.next("%"+e.Value+"%") + ")", nil
+			return "(" + col + " IS NULL OR " + col + ` NOT ILIKE ` + b.next("%"+escapeLikePattern(e.Value)+"%") + ` ESCAPE '\')`, nil
 		default:
 			return "", fmt.Errorf("string field %s does not support operator %s", f, e.Op)
 		}

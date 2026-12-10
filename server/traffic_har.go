@@ -56,7 +56,7 @@ func (s *Server) importTrafficHAR(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "importTrafficHAR", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -75,12 +75,12 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 	pq := parseTrafficPageQuery(r.URL.Query())
 	doc, meta, err := tr.ExportHAR(pq, traffic.HARExportOptions{CreatorVersion: BuildVersion})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "exportTrafficHAR", err)
 		return
 	}
 	payload, err := json.Marshal(doc)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "exportTrafficHAR", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,7 +193,9 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 	e.started.Store(taskID, true)
 	e.lastAct.Store(taskID, int64(1))
 	e.paused.Store(taskID, true)
-	e.plannerRound.Store(taskID, 3)
+	var pr atomic.Int64
+	pr.Store(3)
+	e.plannerRound.Store(taskID, &pr)
 	e.coordStarted.Store(taskID, true)
 	e.deleteMu.RUnlock()
 
@@ -361,5 +365,25 @@ func TestCommittedTaskDeleteReturnsSuccessWithCleanupWarning(t *testing.T) {
 	}
 	if got.Deleted != "7" || !got.FilesDeleted || !strings.Contains(got.CleanupWarning, "cleanup incomplete") {
 		t.Fatalf("unexpected response: %+v", got)
+	}
+}
+
+func TestNextPlannerRoundConcurrent(t *testing.T) {
+	e := NewEngine(nil)
+	const workers = 16
+	const rounds = 20
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for range rounds {
+				_ = e.nextPlannerRound("task-race")
+			}
+		}()
+	}
+	wg.Wait()
+	if got := e.nextPlannerRound("task-race"); got != workers*rounds+1 {
+		t.Fatalf("nextPlannerRound = %d, want %d", got, workers*rounds+1)
 	}
 }

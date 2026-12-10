@@ -110,7 +110,7 @@ func (s *Server) findingTrafficAccess(w http.ResponseWriter, r *http.Request, wr
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "findingTrafficAccess", err)
 		return 0, false
 	}
 	if f == nil {

@@ -189,7 +189,7 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
 // traffic/_blobs holds the captured bodies the index refers to by hash.
-var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives"}
+var workspaceDeniedPrefixes = []string{"traffic/_ca", "traffic/_index", "traffic/_blobs", "archives", "browser-profiles"}
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
 // subtree. It compares the canonicalized path relative to the real root, so a
@@ -665,6 +665,11 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to parse upload or size limit exceeded: "+err.Error())
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	files := r.MultipartForm.File["file"]
 	if len(files) == 0 {
 		writeErr(w, 400, "missing upload file (form field file)")

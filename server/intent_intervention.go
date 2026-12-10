@@ -100,7 +100,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 
 	node, err := t.Store.GetNode(iid)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "sendWorkerMessage", err)
 		return
 	}
 	if node == nil {
@@ -132,7 +132,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, db.ErrIntentStateConflict):
 			writeErr(w, http.StatusConflict, err.Error())
 		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, "sendWorkerMessage", err)
 		}
 		return
 	}

@@ -90,7 +90,7 @@ func writeTaskTemplateErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, db.ErrTaskTemplateNotFound):
 		writeErr(w, http.StatusNotFound, "task template not found")
 	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "writeTaskTemplateErr", err)
 	}
 }
 
@@ -101,7 +101,7 @@ func (s *Server) pgListTaskTemplates(w http.ResponseWriter, _ *http.Request) {
 	}
 	templates, err := pg.ListTaskTemplates()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "pgListTaskTemplates", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": templates})
@@ -198,7 +198,7 @@ func (s *Server) pgDeleteTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := pg.DeleteTaskTemplate(id)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "pgDeleteTaskTemplate", err)
 		return
 	}
 	if !deleted {

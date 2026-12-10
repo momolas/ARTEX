@@ -9,6 +9,7 @@ import (
 )
 
 func TestTestGlobalProxyUsesSavedProxyAndHidesCredentials(t *testing.T) {
+	t.Setenv("ARTEX_PROXY_ALLOW_PRIVATE", "1")
 	// A forward proxy that answers every request with an egress IP.
 	var gotAuth string
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +53,7 @@ func TestTestGlobalProxyUsesSavedProxyAndHidesCredentials(t *testing.T) {
 }
 
 func TestTestGlobalProxyMapsProxyAuthRequired(t *testing.T) {
+	t.Setenv("ARTEX_PROXY_ALLOW_PRIVATE", "1")
 	// A proxy that rejects every request with 407 and a proxy-specific body.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusProxyAuthRequired)
@@ -77,5 +79,41 @@ func TestTestGlobalProxyMapsProxyAuthRequired(t *testing.T) {
 	}
 	if out["ok"] != false || out["error"] != "proxy authentication failed" {
 		t.Fatalf("407 should map to the fixed message: %v", out)
+	}
+}
+
+func TestTestGlobalProxyBlocksPrivateAndMetadataByDefault(t *testing.T) {
+	var hits int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte("203.0.113.7\n"))
+	}))
+	defer proxy.Close()
+	old := globalProxyTestURL
+	globalProxyTestURL = "http://egress.test/"
+	defer func() { globalProxyTestURL = old }()
+
+	s := &Server{m: &Manager{}}
+	call := func(p string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.testGlobalProxy(rec, httptest.NewRequest("POST", "/api/settings/global-proxy/test", strings.NewReader(`{"global_proxy":"`+p+`"}`)))
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := call(proxy.URL)
+	if out["ok"] != false || hits != 0 {
+		t.Fatalf("loopback proxy should be blocked without ARTEX_PROXY_ALLOW_PRIVATE=1: hits=%d out=%v", hits, out)
+	}
+	if out := call("http://169.254.169.254:80"); out["ok"] != false {
+		t.Fatalf("metadata IP should be blocked: %v", out)
+	}
+	t.Setenv("ARTEX_PROXY_ALLOW_PRIVATE", "1")
+	if out := call("http://169.254.169.254:80"); out["ok"] != false {
+		t.Fatalf("metadata IP must stay blocked even with ARTEX_PROXY_ALLOW_PRIVATE=1: %v", out)
 	}
 }

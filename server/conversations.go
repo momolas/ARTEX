@@ -59,7 +59,7 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	cs, err := pg.ListConversations()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListConversations", err)
 		return
 	}
 	items := make([]conversationListItem, 0, len(cs))
@@ -96,7 +96,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := pg.GetAgentByKey(req.AgentKey)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgCreateConversation", err)
 		return
 	}
 	if a == nil {
@@ -119,7 +119,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgCreateConversation", err)
 		return
 	}
 	writeJSON(w, 200, c)
@@ -143,7 +143,7 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := pg.UpdateConversationProfile(c.ID, req.LLMProfileID); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgUpdateConversation", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -162,7 +162,7 @@ func (s *Server) convByID(w http.ResponseWriter, r *http.Request) (*db.DB, *db.C
 	}
 	c, err := pg.GetConversation(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "convByID", err)
 		return nil, nil, false
 	}
 	if c == nil {
@@ -203,7 +203,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgRenameConversation", err)
 		return
 	}
 	if updated == nil {
@@ -221,7 +221,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	s.cancelConversation(c.ID)
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgDeleteConversation", err)
 		return
 	}
 	s.removeConversationSpill(c.ID)
@@ -292,7 +292,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	}
 	deleted, err := pg.DeleteConversations(ids)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "pgDeleteConversationsBatch", err)
 		return
 	}
 	deletedSet := make(map[int64]struct{}, len(deleted))
@@ -334,7 +334,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 		since, _ := strconv.ParseInt(sv, 10, 64)
 		items, cursor, err := pg.ConvActivityList(c.ID, since, 1000)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgConversationMessages", err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
@@ -347,7 +347,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	items, hasMore, err := pg.ConvActivityPage(c.ID, before, convMessageLimit(q.Get("limit"), 200, 200))
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgConversationMessages", err)
 		return
 	}
 	cursor := before
@@ -383,7 +383,7 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 	}
 	detail, err := pg.ConvActivityDetail(c.ID, seq)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgConversationMsgDetail", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"detail": detail})

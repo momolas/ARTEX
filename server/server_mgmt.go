@@ -293,7 +293,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			writeCommittedTaskDelete(w, result, err)
 			return
 		}
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgDeleteTask", err)
 		return
 	}
 	// Manager has removed the task from the registry, so no new API operation can
@@ -339,7 +339,7 @@ func (s *Server) pgListAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	ags, err := pg.ListAgents()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListAgents", err)
 		return
 	}
 	dtos := agentDTOs(ags)
@@ -381,7 +381,7 @@ func (s *Server) pgCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := pg.CreateAgent(req.Key, req.Name, req.Description)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgCreateAgent", err)
 		return
 	}
 	// starter prompt so the editor shows something editable from the start.
@@ -412,7 +412,7 @@ func (s *Server) pgUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.UpdateAgentMeta(a.Key, req.Name, req.Description); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgUpdateAgent", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -430,7 +430,7 @@ func (s *Server) pgDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.DeleteAgent(a.Key); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgDeleteAgent", err)
 		return
 	}
 	if err := pg.RemoveAgentFromToolBindings(a.Key); err != nil {
@@ -449,7 +449,7 @@ func (s *Server) agentByKey(w http.ResponseWriter, r *http.Request) (*db.DB, *db
 	}
 	a, err := pg.GetAgentByKey(r.PathValue("key"))
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "agentByKey", err)
 		return nil, nil, false
 	}
 	if a == nil {
@@ -499,7 +499,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := pg.SetAgentLLMProfile(a.Key, id); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 		profileChanged = true
@@ -507,26 +507,26 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	if req.MaxTurns != nil {
 		mt := max(*req.MaxTurns, 0)
 		if err := pg.SetAgentMaxTurns(a.Key, mt); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 	}
 	if req.RunSeconds != nil {
 		rs := max(*req.RunSeconds, 0)
 		if err := pg.SetAgentRunSeconds(a.Key, rs); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 	}
 	if req.WebSearch != nil {
 		if err := pg.SetAgentWebSearch(a.Key, *req.WebSearch); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 	}
 	if req.InteractiveShell != nil {
 		if err := pg.SetAgentInteractiveShell(a.Key, *req.InteractiveShell); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 	}
@@ -544,7 +544,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			maxPar = *req.TriggerMaxParallel
 		}
 		if err := pg.SetAgentTriggerBehavior(a.Key, runMode, mergeMode, maxPar); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveAgentConfig", err)
 			return
 		}
 	}
@@ -633,7 +633,7 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	ver, err := pg.SavePrompt(a.ID, body.Template, body.Note, "ui")
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSavePrompt", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"version": ver})
@@ -653,7 +653,7 @@ func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	ver, err := pg.ResetPromptToDefault(a.ID, tmpl)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgResetPrompt", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"version": ver})
@@ -676,13 +676,13 @@ func (s *Server) pgSaveWrapup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetAgentWrapupPrompt(a.Key, body.Prompt); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSaveWrapup", err)
 		return
 	}
 	if body.MaxTurns != nil {
 		n := max(*body.MaxTurns, 0)
 		if err := pg.SetAgentWrapupMaxTurns(a.Key, n); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveWrapup", err)
 			return
 		}
 	}
@@ -697,11 +697,11 @@ func (s *Server) pgResetWrapup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetAgentWrapupPrompt(a.Key, ""); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgResetWrapup", err)
 		return
 	}
 	if err := pg.SetAgentWrapupMaxTurns(a.Key, 0); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgResetWrapup", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -731,7 +731,7 @@ func (s *Server) pgSaveTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request)
 		turns = max(*body.MaxTurns, 0)
 	}
 	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, body.Prompt, turns); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSaveTaskTimeoutWrapup", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -744,7 +744,7 @@ func (s *Server) pgResetTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := pg.SetAgentTaskTimeoutWrapup(a.Key, "", 0); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgResetTaskTimeoutWrapup", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -761,7 +761,7 @@ func (s *Server) pgListPromptVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	vers, err := pg.ListPromptVersions(a.ID)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListPromptVersions", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"versions": vers})
@@ -774,7 +774,7 @@ func (s *Server) pgPromptVars(w http.ResponseWriter, r *http.Request) {
 	}
 	vars, err := pg.PromptVars(a.ID)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgPromptVars", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"variables": withGlobalVars(vars)})
@@ -829,11 +829,11 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetAgentVisibilityKind(a.ID, "mcp", body.MCP); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSetAgentVisibility", err)
 		return
 	}
 	if err := pg.SetAgentSkillVisibility(a.ID, body.Skill); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSetAgentVisibility", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -848,7 +848,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	}
 	ts, err := pg.ListTools()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListTools", err)
 		return
 	}
 	if ts == nil {
@@ -884,7 +884,7 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	cur, err := pg.GetTool(key)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgUpdateTool", err)
 		return
 	}
 	if cur == nil {
@@ -903,7 +903,7 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgUpdateTool", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -925,7 +925,7 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 		schema, _ := json.Marshal(sd.Schema)
 		agents, _ := json.Marshal(sd.Agents)
 		if err := pg.UpsertToolForce(sd.Key, sd.Desc, schema, agents); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgResetTool", err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -939,7 +939,7 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 		}
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.UpsertToolForce(t.Name(), t.Description(), schema, autoAgents); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgResetTool", err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -957,7 +957,7 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	ms, err := pg.ListMCP()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListMCP", err)
 		return
 	}
 	if ms == nil {
@@ -1074,7 +1074,7 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := pg.SaveMCP(&m)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSaveMCP", err)
 		return
 	}
 	// On initial add, auto-discover + cache the tool list so the UI shows it right
@@ -1098,7 +1098,7 @@ func (s *Server) pgDeleteMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := pathInt(r, "id")
 	if err := pg.DeleteMCP(id); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgDeleteMCP", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
@@ -1114,7 +1114,7 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	all, err := pg.ListMCP()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgRefreshMCP", err)
 		return
 	}
 	var target *db.MCPServer
@@ -1147,7 +1147,7 @@ func (s *Server) pgMCPTools(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	tools, err := pg.MCPToolsDetailed(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgMCPTools", err)
 		return
 	}
 	if tools == nil {
@@ -1656,7 +1656,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 	_ = os.MkdirAll(s.skillDir, 0o755)
 	tmp, err := os.MkdirTemp(s.skillDir, ".upload-*")
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "fsUploadSkill", err)
 		return
 	}
 	defer os.RemoveAll(tmp) // no-op after a successful rename
@@ -1688,25 +1688,29 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		dst := filepath.Join(tmp, clean)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "fsUploadSkill", err)
 			return
 		}
 		rc, err := f.Open()
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "fsUploadSkill", err)
 			return
 		}
 		out, err := os.Create(dst)
 		if err != nil {
 			rc.Close()
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "fsUploadSkill", err)
 			return
 		}
 		n, err := io.Copy(out, io.LimitReader(rc, maxSkillFileBytes+1))
 		out.Close()
 		rc.Close()
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "extract skill upload entry", err)
+			return
+		}
+		if n > maxSkillFileBytes {
+			writeErr(w, 400, "file too large: "+rel)
 			return
 		}
 		total += n
@@ -1724,7 +1728,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		_ = os.RemoveAll(skillPath)
 	}
 	if err := os.Rename(tmp, skillPath); err != nil {
-		writeErr(w, 500, "installation failed: "+err.Error())
+		writeInternalErr(w, "fsUploadSkill: installation failed", err)
 		return
 	}
 	writeJSON(w, 201, map[string]any{"name": name, "files": entries})
@@ -1757,7 +1761,7 @@ func (s *Server) fsDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.DeleteSkillVisibility(name); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "fsDeleteSkill", err)
 		return
 	}
 	if dirCP.exists {
@@ -1911,13 +1915,38 @@ func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "file not found")
 		return
 	}
-	data, err := os.ReadFile(cp.realPath)
+	rel, err := filepath.Rel(cp.realRoot, cp.realPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		writeErr(w, 400, "invalid path")
+		return
+	}
+	root, err := os.OpenRoot(cp.realRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, 404, "file not found")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
 	if os.IsNotExist(err) {
 		writeErr(w, 404, "file not found")
 		return
 	}
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSkillFileBytes+1))
+	if err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if len(data) > maxSkillFileBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"content": string(data), "file": file})
@@ -2083,7 +2112,7 @@ func (s *Server) pgResourceVisibility(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathInt(r, "id")
 	agents, err := pg.ResourceAgents(r.PathValue("kind"), id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgResourceVisibility", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"agents": idStrings(agents)})
@@ -2105,7 +2134,7 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.ToggleVisibility(body.AgentID, body.Kind, body.ResourceID, body.Visible); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgToggleVisibility", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -2120,7 +2149,7 @@ func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	ps, err := pg.ListProfiles()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgListProfiles", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"profiles": llmProfileDTOs(ps)})
@@ -2164,7 +2193,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		var err error
 		stored, err = pg.ProfileByID(p.ID)
 		if err != nil {
-			writeErr(w, 500, "load provider settings failed: "+err.Error())
+			writeInternalErr(w, "pgSaveProfile: load provider settings failed", err)
 			return
 		}
 		if stored == nil {
@@ -2201,7 +2230,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.ID != 0 {
 		stored, err := pg.ProfileByID(p.ID)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgSaveProfile", err)
 			return
 		}
 		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
@@ -2295,7 +2324,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSaveProfile", err)
 		return
 	}
 	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
@@ -2333,7 +2362,7 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetLLMRetryPolicy(pol); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgSaveLLMRetryPolicy", err)
 		return
 	}
 	s.applyRetryPolicy()
@@ -2359,7 +2388,7 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, db.ErrLLMProfileNotFound):
 			writeErr(w, 404, err.Error())
 		default:
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "pgDeleteProfile", err)
 		}
 		return
 	}
@@ -2405,7 +2434,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetActiveProfile(body.ID); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "pgActivateProfile", err)
 		return
 	}
 	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
@@ -2866,6 +2895,18 @@ func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.R
 	return p.guard.CheckRedirect(req, via)
 }
 
+func listModelsCheckRedirect(guard *modelURLGuard) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if err := guard.CheckRedirect(req, via); err != nil {
+			return err
+		}
+		if len(via) > 0 && !sameRedirectHost(via[0].URL, req.URL) {
+			return &modelURLRefusalError{msg: "cross-host redirect is not allowed"}
+		}
+		return nil
+	}
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models), Anthropic-format (GET /v1/models) and
 // Ollama (keyless OpenAI-compatible GET /v1/models on the local server); for
@@ -3020,7 +3061,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: guard.CheckRedirect,
+		CheckRedirect: listModelsCheckRedirect(guard),
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.

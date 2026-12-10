@@ -50,7 +50,7 @@ func writeTaskCategoryError(w http.ResponseWriter, err error) {
 	case errors.Is(err, db.ErrTaskCategoryNotFound), errors.Is(err, db.ErrTaskCategoryTaskNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "writeTaskCategoryError", err)
 	}
 }
 
@@ -61,7 +61,7 @@ func (s *Server) pgListTaskCategories(w http.ResponseWriter, _ *http.Request) {
 	}
 	categories, err := pg.ListTaskCategories()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "pgListTaskCategories", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"categories": categories})

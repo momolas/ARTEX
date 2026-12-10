@@ -42,6 +42,8 @@ var (
 	// RFC 8215 local-use NAT64 prefix. The operator chooses where the IPv4
 	// address sits inside it, so the whole prefix is refused.
 	_, nat64LocalPrefix, _ = net.ParseCIDR("64:ff9b:1::/48")
+	// 6to4 prefix (RFC 3056): embeds an IPv4 address in bits 16..47 (bytes 2..5).
+	_, sixToFourPrefix, _ = net.ParseCIDR("2002::/16")
 )
 
 func isBlockedDialIP(ip net.IP) bool {
@@ -54,6 +56,9 @@ func isBlockedDialIP(ip net.IP) bool {
 	} else if len(ip) == net.IPv6len && nat64Prefix != nil && nat64Prefix.Contains(ip) {
 		// Check the embedded IPv4 address in RFC 6052 well-known NAT64 prefix.
 		return isBlockedDialIP(net.IPv4(ip[12], ip[13], ip[14], ip[15]))
+	} else if len(ip) == net.IPv6len && sixToFourPrefix != nil && sixToFourPrefix.Contains(ip) {
+		// Check the embedded IPv4 address in 6to4 (bytes 2..5).
+		return isBlockedDialIP(net.IPv4(ip[2], ip[3], ip[4], ip[5]))
 	}
 	if nat64LocalPrefix != nil && nat64LocalPrefix.Contains(ip) {
 		return true

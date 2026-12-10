@@ -265,6 +265,11 @@ func bashFileMatchesArgv(w *argvWalk, f *syntax.File, depth int) bool {
 				}
 				return true
 			}
+			w.stdin = feed
+			if checkDangerousAssigns(w, call.Assigns, depth) {
+				matched = true
+				return false
+			}
 			if len(call.Args) == 0 {
 				return true
 			}
@@ -273,7 +278,6 @@ func bashFileMatchesArgv(w *argvWalk, f *syntax.File, depth int) bool {
 				words[i] = callWordOf(arg)
 				words[i].word = arg
 			}
-			w.stdin = feed
 			if callMatchesArgv(w, words, depth) {
 				matched = true
 				return false
@@ -394,6 +398,15 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 
 	case prog == "alias":
 		return aliasMatchesArgv(w, rest, depth)
+
+	case prog == "watch":
+		return watchMatchesArgv(w, rest, depth)
+
+	case prog == "sg":
+		return sgMatchesArgv(w, rest, depth)
+
+	case prog == "mapfile" || prog == "readarray":
+		return mapfileMatchesArgv(w, rest, depth)
 	}
 
 	candidates, truncated := stripOneWrapperCandidates(prog, rest)
@@ -1086,7 +1099,10 @@ func producerFeed(s *syntax.Stmt) *argvFeed {
 		}
 		return &argvFeed{text: text, literal: true}
 	case "printf":
-		if len(args) == 0 {
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			return runtime
 		}
 		format := unescapeANSIC(args[0])
@@ -1273,6 +1289,20 @@ func envMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		if nestedWordMatches(w, val, depth) {
 			return true
 		}
+		if val.Literal {
+			decoded, hasOpaque := decodeEnvSplitString(val.Value)
+			if hasOpaque {
+				w.possible = true
+			}
+			if decoded != val.Value {
+				if nestedMatches(w, decoded, depth) {
+					return true
+				}
+				if strings.HasPrefix(strings.TrimSpace(decoded), "-") && nestedMatches(w, "env "+decoded, depth) {
+					return true
+				}
+			}
+		}
 		// If the split-string payload starts with env options (e.g. -i or -u),
 		// also evaluate it as an env invocation.
 		if strings.HasPrefix(strings.TrimSpace(val.Value), "-") {
@@ -1408,6 +1438,11 @@ func envMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		}
 
 		for i < len(args) && args[i].AssignLike {
+			if !args[i].Literal {
+				w.possible = true
+			} else if name, _, ok := strings.Cut(args[i].Value, "="); ok && isDangerousEnvVarName(name) {
+				w.possible = true
+			}
 			i++
 		}
 		if i >= len(args) || seenIdx[i] {
@@ -1445,6 +1480,11 @@ func findExecMatches(w *argvWalk, args []callWord, depth int) bool {
 					return true
 				}
 				i = end
+			} else if !terminated && start < len(args) {
+				w.possible = true
+				if callMatchesArgv(w, args[start:], depth) {
+					return true
+				}
 			}
 		}
 	}
@@ -1484,6 +1524,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					i++
 					continue
 				}
+				w.possible = true
 				return false
 			}
 			if name == "command" {
@@ -1507,6 +1548,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 				i += 2
 				continue
 			}
+			w.possible = true
 			return false
 		}
 
@@ -1542,6 +1584,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					consumedNext = true
 				}
 			default:
+				w.possible = true
 				return false
 			}
 		}
@@ -1646,6 +1689,7 @@ type wrapperSpec struct {
 	stopShort    string          // short flags indicating a non-executing mode (skip unwrapping)
 	longNoArg    map[string]bool // --flag (no value)
 	longArg      map[string]bool // --flag VAL or --flag=VAL
+	long2Arg     map[string]bool // --flag A B (two values, e.g. bwrap --ro-bind SRC DEST)
 	longOptVal   map[string]bool // --flag or --flag=VAL (never consumes next token)
 	stopLong     map[string]bool // --flag indicating a non-executing mode (skip unwrapping)
 	allowBareMin bool            // treat bare "-" as a no-arg option
@@ -1843,6 +1887,50 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "BEIOTmo",
 		longArg:    strSet("log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit"),
 	},
+	"bwrap": {
+		shortNoArg: "u",
+		longNoArg:  strSet("unshare-user", "unshare-user-try", "unshare-ipc", "unshare-pid", "unshare-net", "unshare-uts", "unshare-cgroup", "unshare-cgroup-try", "unshare-all", "share-net", "disable-userns", "assert-userns-disabled", "clearenv", "new-session", "die-with-parent", "as-pid-1"),
+		longArg:    strSet("args", "proc", "dev", "tmpfs", "mqueue", "dir", "seccomp", "add-seccomp-fd", "exec-label", "file-label", "uid", "gid", "hostname", "chdir", "unsetenv", "lock-file", "sync-fd", "block-fd", "userns", "userns2", "pidns", "info-fd", "json-status-fd", "cap-add", "cap-drop", "perms", "size"),
+		long2Arg:   strSet("bind", "bind-try", "dev-bind", "dev-bind-try", "ro-bind", "ro-bind-try", "remount-ro", "file", "bind-data", "ro-bind-data", "symlink", "setenv", "chmod"),
+	},
+	"proot": {
+		shortNoArg: "0S",
+		shortArg:   "rRbwqktpL",
+		longNoArg:  strSet("kill-on-exit"),
+		longArg:    strSet("rootfs", "bind", "pwd", "cwd", "qemu", "root-id", "change-id", "kernel-release"),
+	},
+	"proxychains": {
+		shortNoArg: "q",
+		shortArg:   "f",
+	},
+	"proxychains4": {
+		shortNoArg: "q",
+		shortArg:   "f",
+	},
+	"torsocks": {
+		shortNoArg: "id",
+		shortArg:   "uPa",
+		longNoArg:  strSet("isolate", "shell", "debug"),
+		longArg:    strSet("user", "pass", "address", "port", "config"),
+	},
+	"time": {
+		shortNoArg: "pv",
+		shortArg:   "fo",
+		longNoArg:  strSet("portability", "verbose", "quiet"),
+		longArg:    strSet("format", "output"),
+	},
+	"toybox": {
+		stopLong: strSet("list", "list-full"),
+	},
+	"rlwrap": {
+		shortNoArg: "aAcdegiIklmnNoprRtuUvVxXy",
+		shortArg:   "bCDfFhHMOPqSsTzw",
+		longNoArg:  strSet("always-readline", "ansi-colour-aware", "complete-filenames", "no-children", "echo-chars", "ignore-queued-keys", "multi-line", "one-shot", "remember", "no-warnings", "substitute-prompt"),
+		longArg:    strSet("break-chars", "command-name", "histsize", "history-filename", "prompt-colour", "filter", "logfile"),
+	},
+	"unbuffer": {
+		shortNoArg: "p",
+	},
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -1911,6 +1999,13 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 						return
 					}
 					i += 2
+					continue
+				}
+				if spec.long2Arg[name] {
+					if i+2 >= len(args) {
+						return
+					}
+					i += 3
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
@@ -2031,4 +2126,173 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+func isDangerousEnvVarName(name string) bool {
+	switch name {
+	case "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS", "SHELLOPTS", "BASHOPTS":
+		return true
+	}
+	return strings.HasPrefix(name, "LD_")
+}
+
+func checkDangerousAssigns(w *argvWalk, assigns []*syntax.Assign, depth int) bool {
+	for _, a := range assigns {
+		if a == nil || a.Name == nil || !isDangerousEnvVarName(a.Name.Value) {
+			continue
+		}
+		if feed := procSubstFeed(a.Value); feed != nil {
+			if feedMatches(w, feed, depth) {
+				return true
+			}
+		}
+		w.possible = true
+	}
+	return false
+}
+
+// decodeEnvSplitString translates GNU env -S backslash escapes (\s, \_, \t, \n, \r, etc.).
+func decodeEnvSplitString(s string) (decoded string, hasOpaque bool) {
+	if strings.Contains(s, "${") {
+		hasOpaque = true
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			sb.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case 's', '_':
+			sb.WriteByte(' ')
+		case 't':
+			sb.WriteByte('\t')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 'f':
+			sb.WriteByte('\f')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\', '\'', '"', '#', '$':
+			sb.WriteByte(s[i])
+		case 'c':
+			return sb.String(), hasOpaque
+		default:
+			hasOpaque = true
+			sb.WriteByte('\\')
+			sb.WriteByte(s[i])
+		}
+	}
+	return sb.String(), hasOpaque
+}
+
+func watchMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	candidates, truncated := stripOneWrapperCandidates("watch", args)
+	if truncated {
+		w.possible = true
+	}
+	for _, cand := range candidates {
+		prefix := args[:len(args)-len(cand)]
+		execMode := false
+		for _, p := range prefix {
+			if !p.Literal {
+				continue
+			}
+			if p.Value == "--exec" {
+				execMode = true
+				continue
+			}
+			if strings.HasPrefix(p.Value, "-") && !strings.HasPrefix(p.Value, "--") && strings.ContainsRune(p.Value[1:], 'x') {
+				execMode = true
+			}
+		}
+		if callMatchesArgv(w, cand, depth) {
+			return true
+		}
+		if !execMode && len(cand) > 0 {
+			payload, opaque := evalPayload(cand)
+			if opaque {
+				w.possible = true
+			}
+			if nestedMatches(w, payload, depth) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sgMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	i := 0
+	if i < len(args) && args[i].Literal && args[i].Value == "-" {
+		i++
+	}
+	if i >= len(args) {
+		return false
+	}
+	if !args[i].Literal {
+		w.possible = true
+	}
+	i++ // group
+	if i < len(args) && args[i].Literal && (args[i].Value == "-c" || args[i].Value == "--command") {
+		i++
+	} else if i < len(args) && args[i].Literal && strings.HasPrefix(args[i].Value, "--command=") {
+		return nestedMatches(w, strings.TrimPrefix(args[i].Value, "--command="), depth)
+	}
+	if i >= len(args) {
+		return false
+	}
+	cmd := args[i:]
+	if callMatchesArgv(w, cmd, depth) {
+		return true
+	}
+	payload, opaque := evalPayload(cmd)
+	if opaque {
+		w.possible = true
+	}
+	return nestedMatches(w, payload, depth)
+}
+
+func mapfileMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	for i := 0; i < len(args); i++ {
+		if !args[i].Literal {
+			w.possible = true
+			continue
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			break
+		}
+		if !strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "--") {
+			continue
+		}
+		flags := tok[1:]
+		for j := 0; j < len(flags); j++ {
+			switch flags[j] {
+			case 'C':
+				if j+1 < len(flags) {
+					if nestedMatches(w, flags[j+1:], depth) {
+						return true
+					}
+					j = len(flags)
+				} else if i+1 < len(args) {
+					if nestedWordMatches(w, args[i+1], depth) {
+						return true
+					}
+					i++
+				}
+			case 'd', 'n', 'O', 's', 'u', 'c':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					i++
+				}
+			}
+		}
+	}
+	return false
 }

@@ -151,7 +151,7 @@ type Engine struct {
 	steerMu  sync.Mutex
 	steerBox map[int64][]string
 
-	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
+	plannerRound sync.Map // taskID -> *atomic.Int64, planner round counter (for UI round separators)
 
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md):
 	settling     sync.Map // taskID -> bool, the task has entered the settlement sequence (stop dispatching/claiming intents)
@@ -185,10 +185,8 @@ type workExecution struct {
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
 func (e *Engine) nextPlannerRound(taskID string) int {
-	v, _ := e.plannerRound.LoadOrStore(taskID, 0)
-	n := v.(int) + 1
-	e.plannerRound.Store(taskID, n)
-	return n
+	v, _ := e.plannerRound.LoadOrStore(taskID, new(atomic.Int64))
+	return int(v.(*atomic.Int64).Add(1))
 }
 
 // SetSandbox configures the runner client and mode used by the engine.

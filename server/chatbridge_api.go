@@ -86,7 +86,7 @@ func (s *Server) chatBridgeList(w http.ResponseWriter, r *http.Request) {
 	for _, kind := range chatbridge.Kinds() {
 		b, err := pg.ChatBridgeByKind(r.Context(), kind)
 		if err != nil && !errors.Is(err, db.ErrChatBridgeNotFound) {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "chatBridgeList", err)
 			return
 		}
 		out = append(out, s.chatBridgeDTO(kind, b))
@@ -112,7 +112,7 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 
 	stored, err := pg.ChatBridgeByKind(r.Context(), kind)
 	if err != nil && !errors.Is(err, db.ErrChatBridgeNotFound) {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "chatBridgeSave", err)
 		return
 	}
 	storedCfg := map[string]any{}
@@ -163,14 +163,14 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 
 	raw, err := json.Marshal(cfg)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "chatBridgeSave", err)
 		return
 	}
 	// Update ids are per bot: a new token makes the old cursor meaningless,
 	// so it is cleared in the same statement that stores the token.
 	saved, err := pg.SaveChatBridge(r.Context(), &db.ChatBridge{Kind: kind, Enabled: enabled, Config: raw, AllowedChats: allowed, AllowedUsers: users, ShareText: share}, secretsChanged(tr, storedCfg, cfg))
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "chatBridgeSave", err)
 		return
 	}
 	s.chatBridges.Reload(kind)
@@ -194,7 +194,7 @@ func (s *Server) chatBridgeTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "chatBridgeTest", err)
 		return
 	}
 	var cfg map[string]any

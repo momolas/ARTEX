@@ -75,7 +75,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if err := s.browser.Ensure(ctx, scope, proxy, caCertPath, ""); err != nil {
-		writeErr(w, 500, "start the shared browser: "+err.Error())
+		writeInternalErr(w, "browserStart: start the shared browser", err)
 		return
 	}
 	writeJSON(w, 200, s.browser.Status())
@@ -171,17 +171,25 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
+	lastCheck := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
+			if time.Since(lastCheck) >= 5*time.Second {
+				if !s.sessionOK(tok) {
+					return
+				}
+				lastCheck = time.Now()
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
 			if !s.sessionOK(tok) {
 				return
 			}
+			lastCheck = time.Now()
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}

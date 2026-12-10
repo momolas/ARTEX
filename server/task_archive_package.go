@@ -45,9 +45,10 @@ type archiveStageJournal struct {
 }
 
 type archiveRestoreJournal struct {
-	ArchiveID int64                 `json:"archive_id"`
-	TaskID    int64                 `json:"task_id"`
-	Moves     []restoredArchivePath `json:"moves"`
+	ArchiveID     int64                 `json:"archive_id"`
+	TaskID        int64                 `json:"task_id"`
+	ExplorationID int64                 `json:"exploration_id,omitempty"`
+	Moves         []restoredArchivePath `json:"moves"`
 }
 
 type taskArchiveFileStage struct {
@@ -876,7 +877,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 		entries++
-		if entries > maxArchiveFiles || header.Size < 0 || total+header.Size > maxArchiveBytes {
+		if entries > maxArchiveFiles || header.Size < 0 || header.Size > maxArchiveBytes-total {
 			return errors.New("task archive exceeds extraction safety limits")
 		}
 		total += header.Size
@@ -932,6 +933,23 @@ func isValidArchiveTaskID(taskID string) bool {
 	}
 	n, err := strconv.ParseInt(taskID, 10, 64)
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == taskID
+}
+
+func hasValidExpTranscriptName(name string) bool {
+	if !strings.HasPrefix(name, "exp") {
+		return false
+	}
+	rest := name[len("exp"):]
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return false
+	}
+	for i := 0; i < dash; i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // validateArchiveStageJournal validates a staging journal before any move or
@@ -1028,8 +1046,11 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, j archiveResto
 			continue
 		case filepath.Dir(cleanSrc) == transcriptsSrcDir && filepath.Dir(cleanDst) == transcriptsDstDir:
 			name := filepath.Base(cleanSrc)
-			if name != filepath.Base(cleanDst) || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "exp") {
+			if name != filepath.Base(cleanDst) || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || !hasValidExpTranscriptName(name) {
 				return fmt.Errorf("invalid restore transcript name %q", name)
+			}
+			if j.ExplorationID > 0 && !strings.HasPrefix(name, fmt.Sprintf("exp%d-", j.ExplorationID)) {
+				return fmt.Errorf("restore transcript %q does not belong to exploration %d", name, j.ExplorationID)
 			}
 			continue
 		default:

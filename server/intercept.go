@@ -127,7 +127,7 @@ func (s *Server) interceptListRules(w http.ResponseWriter, r *http.Request) {
 	}
 	rules, err := pg.ListInterceptRules()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptListRules", err)
 		return
 	}
 	if rules == nil {
@@ -152,7 +152,7 @@ func (s *Server) interceptCreateRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule, err := pg.CreateInterceptRule(req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptCreateRule", err)
 		return
 	}
 	s.m.interceptor.Invalidate()
@@ -180,7 +180,7 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule, err := pg.UpdateInterceptRule(id, req.Name, req.MatchTarget, req.MatchType, req.Pattern, req.Action, req.Message, req.Priority, req.Enabled, req.TimeoutEnabled, req.TimeoutSeconds, req.TimeoutAction)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptUpdateRule", err)
 		return
 	}
 	s.m.interceptor.Invalidate()
@@ -198,7 +198,7 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.DeleteInterceptRule(id); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptDeleteRule", err)
 		return
 	}
 	s.m.interceptor.Invalidate()
@@ -223,7 +223,7 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.ToggleInterceptRule(id, req.Enabled); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptToggleRule", err)
 		return
 	}
 	s.m.interceptor.Invalidate()
@@ -250,7 +250,7 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	}
 	pending, err := pg.ListPendingIntercepts()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptListPending", err)
 		return
 	}
 	out := make([]interceptPendingDTO, 0, len(pending))
@@ -272,7 +272,7 @@ func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := pg.GetInterceptPending(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptGetOne", err)
 		return
 	}
 	if p == nil {
@@ -301,7 +301,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
 		items, err := pg.ListTaskIntercepts(taskID)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "interceptListTaskItems", err)
 			return
 		}
 		if items == nil {
@@ -313,7 +313,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	page, size := interceptPageParams(q)
 	items, total, err := pg.ListTaskInterceptsPage(taskID, page, size, filter)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptListTaskItems", err)
 		return
 	}
 	if items == nil {
@@ -336,7 +336,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
 		items, err := pg.ListAllIntercepts(200)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeInternalErr(w, "interceptHistory", err)
 			return
 		}
 		if items == nil {
@@ -348,7 +348,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	page, size := interceptPageParams(q)
 	items, total, err := pg.ListAllInterceptsPage(page, size, filter)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptHistory", err)
 		return
 	}
 	if items == nil {
@@ -421,7 +421,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 422, err.Error())
 			return
 		}
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptDecide", err)
 		return
 	}
 	resp := map[string]any{"ok": true}
@@ -515,7 +515,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := pg.GetInterceptPending(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptAlwaysAllow", err)
 		return
 	}
 	if p == nil {
@@ -534,7 +534,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 	pattern, _ := json.Marshal(prefix)
 	rules, err := pg.ListInterceptRules()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptAlwaysAllow", err)
 		return
 	}
 	for _, rule := range rules {
@@ -550,7 +550,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 	rule, err := pg.CreateInterceptRule("always-allow: "+strings.Join(prefix, " "), "tool_input", "argv", string(pattern),
 		"allow", "", alwaysAllowPriority, true, true, 60, "deny")
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptAlwaysAllow", err)
 		return
 	}
 	s.m.interceptor.Invalidate()
@@ -605,7 +605,7 @@ func (s *Server) listTargetPins(w http.ResponseWriter, scope db.TargetScopeRef) 
 	}
 	pins, err := pg.ListTargetPins(scope)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "listTargetPins", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"pins": pins})
@@ -625,7 +625,7 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 	}
 	pin, err := pg.RevokeTargetPin(scope, pid)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "revokeTargetPin", err)
 		return
 	}
 	if pin == nil {
@@ -643,7 +643,7 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 func (s *Server) targetGateGetExemptions(w http.ResponseWriter, r *http.Request) {
 	list, digest, err := s.m.interceptor.Exemptions()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "targetGateGetExemptions", err)
 		return
 	}
 	if list == nil {
@@ -669,7 +669,7 @@ func (s *Server) targetGateSetExemptions(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 400, err.Error())
 			return
 		}
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "targetGateSetExemptions", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"exemptions": list, "digest": digest})
@@ -684,7 +684,7 @@ func (s *Server) targetGateExemptionHistory(w http.ResponseWriter, r *http.Reque
 	}
 	changes, err := pg.ListTargetExemptionLog(100)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "targetGateExemptionHistory", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"changes": changes})
@@ -697,7 +697,7 @@ func (s *Server) targetGateExemptionHistory(w http.ResponseWriter, r *http.Reque
 func (s *Server) interceptGetToolConfig(w http.ResponseWriter, r *http.Request) {
 	tools, err := s.m.interceptor.GetEnabledTools()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptGetToolConfig", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"enabled_tools": tools})
@@ -717,7 +717,7 @@ func (s *Server) interceptSetToolConfig(w http.ResponseWriter, r *http.Request) 
 		req.EnabledTools = []string{}
 	}
 	if err := s.m.interceptor.SetEnabledTools(req.EnabledTools); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptSetToolConfig", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -757,7 +757,7 @@ func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.m.interceptor.SetJudgeConfig(req); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptSetJudgeConfig", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -774,7 +774,7 @@ func (s *Server) interceptJudgeUsage(w http.ResponseWriter, r *http.Request) {
 	days := atoiDefault(r.URL.Query().Get("days"), 30)
 	usage, err := pg.JudgeUsageStats(days)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptJudgeUsage", err)
 		return
 	}
 	writeJSON(w, 200, usage)
@@ -851,7 +851,7 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := pg.GetInterceptDetail(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptDetail", err)
 		return
 	}
 	if detail == nil {
@@ -893,7 +893,7 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "interceptExecution", err)
 		return
 	}
 	if target == nil {
@@ -903,7 +903,7 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		if convID, parseErr := strconv.ParseInt(r.URL.Query().Get("conversation"), 10, 64); parseErr == nil && convID > 0 {
 			conv, getErr := pg.GetConversation(convID)
 			if getErr != nil {
-				writeErr(w, 500, getErr.Error())
+				writeInternalErr(w, "interceptExecution", getErr)
 				return
 			}
 			if conv == nil {

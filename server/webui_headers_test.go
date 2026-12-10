@@ -13,7 +13,7 @@ var sharedHeaders = map[string]string{
 	"X-Content-Type-Options":  "nosniff",
 	"Referrer-Policy":         "same-origin",
 	"X-Frame-Options":         "SAMEORIGIN",
-	"Content-Security-Policy": "frame-ancestors 'self'; img-src 'self' data: blob:",
+	"Content-Security-Policy": "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:",
 }
 
 // consoleOnlyHeaders must stay off the API: they are document headers.

@@ -279,3 +279,72 @@ func TestMCPClientAllowsSameOriginRedirect(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+func TestNewSSEHandshakeCanceledByCallerContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	_, err := NewSSE(ctx, "slow", srv.URL+"/sse", nil, false)
+	if err == nil {
+		t.Fatal("expected NewSSE to fail when handshake context expires")
+	}
+}
+
+func TestMCPToolsRejectsInvalidAndDuplicateNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.ID == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		var res any
+		switch req.Method {
+		case "initialize":
+			res = map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "t", "version": "1"}}
+		case "tools/list":
+			res = map[string]any{"tools": []any{
+				map[string]any{"name": "valid_tool", "description": "first"},
+				map[string]any{"name": "valid_tool", "description": "duplicate"},
+				map[string]any{"name": "", "description": "empty"},
+				map[string]any{"name": "bad name with spaces", "description": "spaces"},
+				map[string]any{"name": "bad/name", "description": "slash"},
+				map[string]any{"name": "another-tool.v2", "description": "ok"},
+			}}
+		}
+		b, _ := json.Marshal(res)
+		_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(b)})
+	}))
+	defer srv.Close()
+
+	c, err := New(context.Background(), "srv", srv.URL, nil, false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tools, err := c.Tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("got %d tools, want 2 valid deduplicated tools", len(tools))
+	}
+	if tools[0].Name() != "mcp__srv__valid_tool" || tools[1].Name() != "mcp__srv__another-tool.v2" {
+		t.Fatalf("unexpected filtered tool names: %q, %q", tools[0].Name(), tools[1].Name())
+	}
+}

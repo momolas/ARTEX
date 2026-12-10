@@ -221,6 +221,10 @@ const FindingUnassignedTask = "__unassigned__"
 // where builds the WHERE clause (shared by the page and count queries) plus its
 // positional args. All values are parameterized; Query also escapes ILIKE
 // wildcards so user input is always matched literally.
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 func (f FindingFilter) where() (string, []any) {
 	var conds []string
 	var args []any
@@ -291,7 +295,7 @@ func (f FindingFilter) where() (string, []any) {
 			)))`, anchored, len(args)))
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+		escaped := escapeLikePattern(query)
 		args = append(args, "%"+escaped+"%")
 		placeholder := fmt.Sprintf("$%d", len(args))
 		conds = append(conds, fmt.Sprintf(`(

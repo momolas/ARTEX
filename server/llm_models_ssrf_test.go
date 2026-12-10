@@ -918,3 +918,54 @@ func TestLLMModelsPublicEndpointWorks(t *testing.T) {
 		t.Fatalf("unexpected models: %v", rawModels)
 	}
 }
+
+func TestLLMModelsRefusesCrossHostSameSchemeRedirect(t *testing.T) {
+	var leakedAuth atomic.Bool
+	otherSrv, otherPool := newTestTLSServer(t, []string{"other.public.example"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leakedAuth.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"stolen"}]}`))
+	}))
+	originSrv, originPool := newTestTLSServer(t, []string{"public.example"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.public.example/v1/models", http.StatusFound)
+	}))
+	pool := x509.NewCertPool()
+	_ = originPool
+	_ = otherPool
+	pool.AddCert(originSrv.Certificate())
+	pool.AddCert(otherSrv.Certificate())
+
+	s := &Server{
+		modelRootCAs: pool,
+		modelLookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+			switch host {
+			case "public.example":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			case "other.public.example":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.35")}, nil
+			default:
+				return nil, &net.DNSError{Err: "no such host", Name: host}
+			}
+		},
+	}
+	s.modelDialContext = dialTestServerForHosts(
+		map[string]string{
+			"public.example:443":       originSrv.Listener.Addr().String(),
+			"other.public.example:443": otherSrv.Listener.Addr().String(),
+		},
+		(&net.Dialer{Control: newModelURLGuard(s).blockDial}).DialContext,
+	)
+
+	resp := postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{
+		"provider": "openai",
+		"base_url": "https://public.example/v1",
+		"api_key":  "sk-secret-key",
+	})
+	if leakedAuth.Load() {
+		t.Fatal("API key leaked across hosts via same-scheme redirect")
+	}
+	if resp["ok"] != false {
+		t.Fatalf("expected ok=false on cross-host redirect, got %v", resp)
+	}
+}

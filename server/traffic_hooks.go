@@ -92,7 +92,7 @@ func tamperHookWriteErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errTamperHookInvalid), errors.Is(err, db.ErrTrafficTamperHookLimit), errors.Is(err, db.ErrTrafficTamperHookEnabledLimit):
 		writeErr(w, 400, err.Error())
 	default:
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "tamperHookWriteErr", err)
 	}
 }
 
@@ -180,7 +180,7 @@ func (s *Server) tamperListHooks(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := pg.ListTrafficTamperHooks()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "tamperListHooks", err)
 		return
 	}
 	hooks := make([]tamperHookDTO, 0, len(rows))
@@ -326,7 +326,7 @@ func (s *Server) tamperListHookVersions(w http.ResponseWriter, r *http.Request) 
 	}
 	vers, err := pg.ListTrafficTamperHookVersions(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "tamperListHookVersions", err)
 		return
 	}
 	out := make([]tamperHookVersionDTO, 0, len(vers))
@@ -373,6 +373,10 @@ func (s *Server) tamperRollbackHook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) tamperDryRunHook(w http.ResponseWriter, r *http.Request) {
+	if !traffic.TamperHooksEnabledFromEnv() {
+		writeErr(w, http.StatusForbidden, "tamper hooks are disabled (set ARTEX_TAMPER_HOOKS_ENABLED=1)")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return

@@ -13,7 +13,7 @@ import (
 // authenticated API.
 func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
 	reached := false
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(200)
 	}))
@@ -70,7 +70,7 @@ func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
 }
 
 func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))
 	r := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
@@ -90,7 +90,7 @@ func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
 // though the origin differs. A remote page, or a loopback page against a
 // remote API host, must stay refused.
 func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
-	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := (&Server{}).cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))
 	cases := []struct {

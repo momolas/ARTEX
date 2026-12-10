@@ -10,13 +10,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -37,6 +40,20 @@ type apiClient struct {
 	http    *http.Client
 }
 
+func allowInsecureHTTP() bool {
+	v := strings.TrimSpace(os.Getenv("ARTEX_ALLOW_INSECURE_HTTP"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(host, "."), "["), "]")))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 func newAPIClient(rawURL, token string) (*apiClient, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -52,10 +69,17 @@ func newAPIClient(rawURL, token string) (*apiClient, error) {
 	if u.User != nil {
 		return nil, errors.New("ARTEX_URL must not embed credentials; pass ARTEX_TOKEN instead")
 	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) && !allowInsecureHTTP() {
+		return nil, errors.New("ARTEX_URL must use https:// for non-loopback hosts (set ARTEX_ALLOW_INSECURE_HTTP=1 to allow plain http://)")
+	}
+	cleanToken := strings.TrimSpace(token)
+	if cleanToken == "" {
+		return nil, errors.New("ARTEX_TOKEN is required and must be non-empty")
+	}
 	base := strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/")
 	return &apiClient{
 		baseURL: base,
-		token:   strings.TrimSpace(token),
+		token:   cleanToken,
 		http: &http.Client{
 			Timeout: defaultTimeout,
 			// Never follow redirects so the Bearer token cannot leak to another origin.
@@ -157,11 +181,20 @@ type mcpTool struct {
 }
 
 type mcpServer struct {
-	client *apiClient
-	tools  []mcpTool
+	client       *apiClient
+	tools        []mcpTool
+	readOnly     bool
+	readOnlySet  map[string]bool
+	inflightMu   sync.Mutex
+	inflight     map[string]context.CancelFunc
+	preCancelled map[string]bool
 }
 
 func newMCPServer(client *apiClient) *mcpServer {
+	return newMCPServerWithOptions(client, false)
+}
+
+func newMCPServerWithOptions(client *apiClient, readOnly bool) *mcpServer {
 	obj := func(props map[string]any, required ...string) map[string]any {
 		m := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 		if len(required) > 0 {
@@ -173,82 +206,98 @@ func newMCPServer(client *apiClient) *mcpServer {
 	ro := toolAnnotations{ReadOnlyHint: true, DestructiveHint: false}
 	wr := toolAnnotations{ReadOnlyHint: false, DestructiveHint: false}
 
-	return &mcpServer{
-		client: client,
-		tools: []mcpTool{
-			{
-				Name:        "artex_health",
-				Description: "Check ARTEX server health, version, and build commit.",
-				InputSchema: obj(map[string]any{}),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_list_tasks",
-				Description: "List ARTEX penetration testing tasks and the active task ID.",
-				InputSchema: obj(map[string]any{}),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_get_task",
-				Description: "Get detailed metadata and status for a single ARTEX task.",
-				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
-				InputSchema: obj(map[string]any{
-					"name":             str("optional display name for the task"),
-					"description":      str("target scope, context, and instructions"),
-					"goal":             str("primary security testing objective"),
-					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
-					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
-				}, "description", "goal"),
-				Annotations: wr,
-			},
-			{
-				Name:        "artex_list_findings",
-				Description: "List vulnerability findings, optionally filtered to a single task_id.",
-				InputSchema: obj(map[string]any{"task_id": str("optional numeric task ID filter")}),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_get_task_coverage",
-				Description: "Get asset test coverage and coverage gaps for a task.",
-				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_get_task_frontier",
-				Description: "Get the Active-SLAM coverage frontier report for a coverage-mode task.",
-				InputSchema: obj(map[string]any{
-					"task_id": str("numeric task ID"),
-					"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "optional max uncovered cells (default 50)"},
-				}, "task_id"),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_get_task_egress",
-				Description: "Get the applied sandbox egress allowlist and recent proxy decisions for a task.",
-				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_get_task_report",
-				Description: "Get the structured vulnerability report for a task.",
-				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
-				Annotations: ro,
-			},
-			{
-				Name:        "artex_start_finding_retest",
-				Description: "Start an independent vulnerability retest session for a finding.",
-				InputSchema: obj(map[string]any{
-					"finding_id": str("numeric standalone finding ID"),
-					"notes":      str("optional supplementary operator notes for the retest"),
-				}, "finding_id"),
-				Annotations: wr,
-			},
+	allTools := []mcpTool{
+		{
+			Name:        "artex_health",
+			Description: "Check ARTEX server health, version, and build commit.",
+			InputSchema: obj(map[string]any{}),
+			Annotations: ro,
 		},
+		{
+			Name:        "artex_list_tasks",
+			Description: "List ARTEX penetration testing tasks and the active task ID.",
+			InputSchema: obj(map[string]any{}),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_get_task",
+			Description: "Get detailed metadata and status for a single ARTEX task.",
+			InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_create_task",
+			Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+			InputSchema: obj(map[string]any{
+				"name":             str("optional display name for the task"),
+				"description":      str("target scope, context, and instructions"),
+				"goal":             str("primary security testing objective"),
+				"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
+				"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
+			}, "description", "goal"),
+			Annotations: wr,
+		},
+		{
+			Name:        "artex_list_findings",
+			Description: "List vulnerability findings, optionally filtered to a single task_id.",
+			InputSchema: obj(map[string]any{"task_id": str("optional numeric task ID filter")}),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_get_task_coverage",
+			Description: "Get asset test coverage and coverage gaps for a task.",
+			InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_get_task_frontier",
+			Description: "Get the Active-SLAM coverage frontier report for a coverage-mode task.",
+			InputSchema: obj(map[string]any{
+				"task_id": str("numeric task ID"),
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "optional max uncovered cells (default 50)"},
+			}, "task_id"),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_get_task_egress",
+			Description: "Get the applied sandbox egress allowlist and recent proxy decisions for a task.",
+			InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_get_task_report",
+			Description: "Get the structured vulnerability report for a task.",
+			InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
+			Annotations: ro,
+		},
+		{
+			Name:        "artex_start_finding_retest",
+			Description: "Start an independent vulnerability retest session for a finding.",
+			InputSchema: obj(map[string]any{
+				"finding_id": str("numeric standalone finding ID"),
+				"notes":      str("optional supplementary operator notes for the retest"),
+			}, "finding_id"),
+			Annotations: wr,
+		},
+	}
+	roSet := make(map[string]bool, len(allTools))
+	tools := make([]mcpTool, 0, len(allTools))
+	for _, t := range allTools {
+		if t.Annotations.ReadOnlyHint {
+			roSet[t.Name] = true
+		}
+		if readOnly && !t.Annotations.ReadOnlyHint {
+			continue
+		}
+		tools = append(tools, t)
+	}
+	return &mcpServer{
+		client:       client,
+		tools:        tools,
+		readOnly:     readOnly,
+		readOnlySet:  roSet,
+		inflight:     make(map[string]context.CancelFunc),
+		preCancelled: make(map[string]bool),
 	}
 }
 
@@ -262,6 +311,9 @@ func validateNumericID(raw, label string) (string, error) {
 }
 
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
+	if s.readOnly && !s.readOnlySet[name] {
+		return "", fmt.Errorf("tool %q is disabled in read-only mode", name)
+	}
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
@@ -453,17 +505,107 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 	}
 }
 
+func canonicalRequestID(raw json.RawMessage) (string, bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return "", false
+	}
+	return string(b), true
+}
+
+func (s *mcpServer) trackRequest(ctx context.Context, id json.RawMessage) (context.Context, func()) {
+	key, ok := canonicalRequestID(id)
+	if !ok {
+		return ctx, func() {}
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	s.inflightMu.Lock()
+	if s.preCancelled[key] {
+		delete(s.preCancelled, key)
+		cancel()
+	} else {
+		s.inflight[key] = cancel
+	}
+	s.inflightMu.Unlock()
+	return reqCtx, func() {
+		cancel()
+		s.inflightMu.Lock()
+		delete(s.inflight, key)
+		delete(s.preCancelled, key)
+		s.inflightMu.Unlock()
+	}
+}
+
+func (s *mcpServer) cancelRequestByID(raw json.RawMessage) {
+	key, ok := canonicalRequestID(raw)
+	if !ok {
+		return
+	}
+	s.inflightMu.Lock()
+	if cancel, exists := s.inflight[key]; exists {
+		delete(s.inflight, key)
+		s.inflightMu.Unlock()
+		cancel()
+		return
+	}
+	s.preCancelled[key] = true
+	s.inflightMu.Unlock()
+}
+
 func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64*1024), maxRPCRequest)
-	enc := json.NewEncoder(out)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	type scanItem struct {
+		req   rpcRequest
+		valid bool
+		err   error
+	}
+	ch := make(chan scanItem, 16)
+	go func() {
+		defer close(ch)
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 64*1024), maxRPCRequest)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var req rpcRequest
+			if err := json.Unmarshal(line, &req); err != nil {
+				select {
+				case ch <- scanItem{valid: false}:
+				case <-ctx.Done():
+					return
+				}
+				continue
+			}
+			if req.Method == "notifications/cancelled" {
+				var p struct {
+					RequestID json.RawMessage `json:"requestId"`
+				}
+				if json.Unmarshal(req.Params, &p) == nil {
+					s.cancelRequestByID(p.RequestID)
+				}
+				continue
+			}
+			select {
+			case ch <- scanItem{req: req, valid: true}:
+			case <-ctx.Done():
+				return
+			}
 		}
-		var req rpcRequest
-		if err := json.Unmarshal(line, &req); err != nil {
+		if err := scanner.Err(); err != nil {
+			select {
+			case ch <- scanItem{err: err}:
+			case <-ctx.Done():
+			}
+		}
+	}()
+
+	enc := json.NewEncoder(out)
+	for item := range ch {
+		if item.err != nil {
+			return item.err
+		}
+		if !item.valid {
 			if writeErr := enc.Encode(rpcResponse{
 				JSONRPC: "2.0",
 				ID:      json.RawMessage("null"),
@@ -473,22 +615,32 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 			}
 			continue
 		}
-		if resp := s.handleRequest(ctx, req); resp != nil {
+		reqCtx, cleanup := s.trackRequest(ctx, item.req.ID)
+		resp := s.handleRequest(reqCtx, item.req)
+		cleanup()
+		if resp != nil {
 			if writeErr := enc.Encode(resp); writeErr != nil {
 				return writeErr
 			}
 		}
 	}
-	return scanner.Err()
+	return nil
+}
+
+func readOnlyFromEnv() bool {
+	v := strings.TrimSpace(os.Getenv("ARTEX_MCP_READ_ONLY"))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func main() {
+	readOnlyFlag := flag.Bool("read-only", readOnlyFromEnv(), "expose only read-only ARTEX tools (also ARTEX_MCP_READ_ONLY=1)")
+	flag.Parse()
 	client, err := newAPIClient(os.Getenv("ARTEX_URL"), os.Getenv("ARTEX_TOKEN"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, serverName+":", err)
 		os.Exit(1)
 	}
-	srv := newMCPServer(client)
+	srv := newMCPServerWithOptions(client, *readOnlyFlag)
 	if err := srv.serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, serverName+":", client.sanitizeErr(err.Error()))
 		os.Exit(1)

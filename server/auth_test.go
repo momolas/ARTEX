@@ -319,3 +319,20 @@ func TestValidatePassword(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginMatchesRequestTrustedProxyHTTPS(t *testing.T) {
+	s := &Server{trustedProxies: mustTrusted(t, "127.0.0.1/32")}
+	req := httptest.NewRequest("POST", "http://artex.example.test/api/settings", nil)
+	req.Host = "artex.example.test"
+	req.RemoteAddr = "127.0.0.1:4444"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Origin", "https://artex.example.test")
+	if !s.originMatchesRequest(req) {
+		t.Fatal("expected https Origin to match behind trusted TLS-terminating proxy")
+	}
+
+	untrusted := &Server{}
+	if untrusted.originMatchesRequest(req) {
+		t.Fatal("untrusted proxy must not spoof https scheme for Origin check")
+	}
+}

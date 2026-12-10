@@ -683,13 +683,15 @@ func extractToken(r *http.Request) string {
 // request's scheme and host:port, without trusting Sec-Fetch-Site. Used by
 // cors() before echoing Access-Control-Allow-Origin so a non-browser caller or
 // proxy cannot trigger reflection of an arbitrary Origin via Sec-Fetch-Site.
-func originMatchesRequest(r *http.Request) bool {
+func (s *Server) originMatchesRequest(r *http.Request) bool {
 	o, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || o.Host == "" {
 		return false
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if s != nil && s.isHTTPS(r) {
+		scheme = "https"
+	} else if r.TLS != nil {
 		scheme = "https"
 	}
 	return strings.EqualFold(o.Scheme, scheme) && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)

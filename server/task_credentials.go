@@ -48,7 +48,7 @@ func (s *Server) listTaskCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.m.PG().TaskCredentials(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "listTaskCredentials", err)
 		return
 	}
 	out := make([]map[string]any, 0, len(list))

@@ -87,6 +87,10 @@ func TestIsBlockedDialIPMetadataAndNAT64(t *testing.T) {
 		{"64:ff9b:1::a9fe:a9fe", true},
 		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", true},
 		{"64:ff9b:2::1", false},
+		// 6to4 (RFC 3056) embeds IPv4 in bytes 2..5.
+		{"2002:7f00:0001::1", true},
+		{"2002:a9fe:a9fe::1", true},
+		{"2002:0808:0808::1", false},
 	}
 	for _, tc := range cases {
 		ip := net.ParseIP(tc.ip)

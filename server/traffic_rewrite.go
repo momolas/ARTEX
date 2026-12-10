@@ -185,7 +185,7 @@ func rewriteWriteErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errRewriteInvalid), errors.Is(err, db.ErrTrafficRewriteRuleLimit), errors.Is(err, db.ErrTrafficRewriteEnabledLimit):
 		writeErr(w, 400, err.Error())
 	default:
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "rewriteWriteErr", err)
 	}
 }
 
@@ -198,7 +198,7 @@ func (s *Server) rewriteListRules(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := pg.ListTrafficRewriteRules()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "rewriteListRules", err)
 		return
 	}
 	rules := make([]rewriteRuleDTO, 0, len(rows))

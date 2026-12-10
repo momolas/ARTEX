@@ -9,7 +9,7 @@ func (s *Server) interceptTaskPendingSummary(w http.ResponseWriter, r *http.Requ
 	}
 	summary, err := pg.TaskInterceptPendingSummary(r.Context(), r.PathValue("taskID"))
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "interceptTaskPendingSummary", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)

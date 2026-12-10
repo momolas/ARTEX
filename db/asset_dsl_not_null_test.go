@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,5 +107,25 @@ func TestQueryDSLExclusionOnCompanyAndTask(t *testing.T) {
 		if err := ValidateDSL(dsl); err == nil {
 			t.Errorf("%s: accepted, want an unsupported-operator error", dsl)
 		}
+	}
+}
+
+func TestEscapeLikePatternAndDSLSQLUsesEscapeClause(t *testing.T) {
+	if got, want := escapeLikePattern(`a%b_c\d`), `a\%b\_c\\d`; got != want {
+		t.Fatalf("escapeLikePattern = %q, want %q", got, want)
+	}
+	node, err := ParseDSL(`domain=100%_test\path`)
+	if err != nil {
+		t.Fatalf("parseDSL: %v", err)
+	}
+	where, args, err := buildDSLWhere(node)
+	if err != nil {
+		t.Fatalf("buildDSLWhere: %v", err)
+	}
+	if !strings.Contains(where, `ESCAPE '\'`) {
+		t.Fatalf("expected ESCAPE clause in DSL SQL: %s", where)
+	}
+	if len(args) != 1 || args[0] != `%100\%\_test\\path%` {
+		t.Fatalf("unexpected escaped DSL arg: %#v", args)
 	}
 }

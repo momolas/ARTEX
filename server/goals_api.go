@@ -23,7 +23,7 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 	}
 	goals, err := t.Store.ListByKind(db.KindGoal, 10000)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "listGoals", err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"goals": goalDTOs(goals)})
@@ -62,7 +62,7 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := t.Store.AddGoal(payload, "human")
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "addGoal", err)
 		return
 	}
 	if of, _ := t.Store.OriginFactID(); of > 0 && id > 0 {
@@ -112,7 +112,7 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := t.Store.GetNode(gid)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "editGoal", err)
 		return
 	}
 	if node == nil || node.Kind != db.KindGoal {
@@ -121,7 +121,7 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	oldText := goalDTO(node).Text
 	if err := t.Store.UpdateGoalPayload(gid, text, strings.TrimSpace(body.VulnClass)); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "editGoal", err)
 		return
 	}
 	t.NotifyGoalEdited(oldText, text) // record a "human changed the goal from old to new" trigger and wake the planner
@@ -155,7 +155,7 @@ func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	node, err := t.Store.GetNode(gid)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "deleteGoal", err)
 		return
 	}
 	if node == nil || node.Kind != db.KindGoal {
@@ -164,7 +164,7 @@ func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request) {
 	}
 	text := goalDTO(node).Text
 	if err := t.Store.DeleteGoal(gid); err != nil {
-		writeErr(w, 500, err.Error())
+		writeInternalErr(w, "deleteGoal", err)
 		return
 	}
 	t.NotifyGoalDeleted(text) // record a "human deleted the goal: …" trigger and wake the planner (task not revived)

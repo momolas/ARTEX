@@ -210,8 +210,12 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// Bound the initial GET + endpoint handshake by caller ctx without tying
+	// the long-lived SSE stream lifetime to a short-lived setup context.
+	stopHandshakeCancel := context.AfterFunc(ctx, cancel)
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
+		stopHandshakeCancel()
 		cancel()
 		return nil, err
 	}
@@ -221,16 +225,22 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		stopHandshakeCancel()
 		cancel()
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		stopHandshakeCancel()
 		defer resp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, readSnippet(resp.Body))
 	}
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, base)
+	handshakeCanceled := !stopHandshakeCancel()
+	if err == nil && (handshakeCanceled || ctx.Err() != nil) {
+		err = ctx.Err()
+	}
 	if err != nil {
 		resp.Body.Close()
 		cancel()
@@ -402,10 +412,29 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 		return nil, err
 	}
 	out := make([]actool.CoreTool, 0, len(res.Tools))
+	seen := make(map[string]bool, len(res.Tools))
 	for _, rt := range res.Tools {
+		if !validRemoteToolName(rt.Name) || seen[rt.Name] {
+			continue
+		}
+		seen[rt.Name] = true
 		out = append(out, c.wrap(rt))
 	}
 	return out, nil
+}
+
+func validRemoteToolName(name string) bool {
+	if name == "" || len(name) > 128 || strings.TrimSpace(name) != name {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type remoteTool struct {
@@ -514,7 +543,9 @@ func (c *Client) Close() error {
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	delCtx, delCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer delCancel()
+	req, err := http.NewRequestWithContext(delCtx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}

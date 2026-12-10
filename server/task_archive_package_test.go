@@ -274,3 +274,39 @@ func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
 		t.Fatalf("traversal wrote outside destination: %v", err)
 	}
 }
+
+func TestValidateArchiveRestoreJournalTranscriptPrefixAndExploration(t *testing.T) {
+	dataDir := t.TempDir()
+	extracted := filepath.Join(t.TempDir(), "extracted")
+	srcOK := filepath.Join(extracted, "files", "transcripts", "exp73-worker.jsonl")
+	dstOK := filepath.Join(dataDir, "transcripts", "exp73-worker.jsonl")
+
+	if err := validateArchiveRestoreJournal(dataDir, extracted, archiveRestoreJournal{
+		ArchiveID:     1,
+		TaskID:        42,
+		ExplorationID: 73,
+		Moves:         []restoredArchivePath{{Source: srcOK, Destination: dstOK}},
+	}); err != nil {
+		t.Fatalf("valid transcript rejected: %v", err)
+	}
+	// Reject non-numeric exp* name.
+	if err := validateArchiveRestoreJournal(dataDir, extracted, archiveRestoreJournal{
+		ArchiveID: 1,
+		TaskID:    42,
+		Moves: []restoredArchivePath{{
+			Source:      filepath.Join(extracted, "files", "transcripts", "export.jsonl"),
+			Destination: filepath.Join(dataDir, "transcripts", "export.jsonl"),
+		}},
+	}); err == nil {
+		t.Fatal("expected non-exp<digits>- transcript name to be rejected")
+	}
+	// Reject wrong exploration id when ExplorationID is set.
+	if err := validateArchiveRestoreJournal(dataDir, extracted, archiveRestoreJournal{
+		ArchiveID:     1,
+		TaskID:        42,
+		ExplorationID: 99,
+		Moves:         []restoredArchivePath{{Source: srcOK, Destination: dstOK}},
+	}); err == nil {
+		t.Fatal("expected transcript belonging to different exploration to be rejected")
+	}
+}

@@ -54,7 +54,7 @@ func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1 << 16,
 			WriteBufferSize: 1 << 16,
-			CheckOrigin:     func(*http.Request) bool { return true },
+			CheckOrigin:     func(r *http.Request) bool { return r.Header.Get("Origin") == "" },
 		},
 	}
 	p.srv = &http.Server{

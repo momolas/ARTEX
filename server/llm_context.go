@@ -29,7 +29,7 @@ func (s *Server) pgLLMContextSummary(w http.ResponseWriter, r *http.Request) {
 		TopTasks: atoiDefault(q.Get("top"), 20),
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, "pgLLMContextSummary", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

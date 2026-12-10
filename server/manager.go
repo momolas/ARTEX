@@ -1048,11 +1048,14 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 		}
 	}
 	m.globalProxyMu.Lock()
-	defer m.globalProxyMu.Unlock()
 	if err := m.pg.SetManualGlobalProxy(raw); err != nil {
+		m.globalProxyMu.Unlock()
 		return err
 	}
-	if st := m.applyGlobalProxy(raw); st.Recorder == applyFailed {
+	st := m.applyGlobalProxyLocked(raw)
+	m.globalProxyMu.Unlock()
+	m.finishGlobalProxyApply(&st)
+	if st.Recorder == applyFailed {
 		return errors.New("the global proxy was saved but the recording proxy did not take it")
 	}
 	return nil
@@ -1074,11 +1077,10 @@ type globalProxyApply struct {
 	Agents      string `json:"agents"`       // the agent rebuild Settings runs, for capture-off Bash and WebFetch (set by the server)
 }
 
-// applyGlobalProxy applies a global proxy that is already saved: in memory,
-// then the recorder's upstream (an in-memory swap: existing upstream
-// connections and tunnels keep their proxy, new ones take this one), then
-// the browser MCP. The caller holds globalProxyMu.
-func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
+// applyGlobalProxyLocked updates in-memory globalProxy and the recorder's
+// upstream while globalProxyMu is held. Call finishGlobalProxyApply after
+// releasing globalProxyMu to sync the browser MCP row in PostgreSQL.
+func (m *Manager) applyGlobalProxyLocked(raw string) globalProxyApply {
 	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
@@ -1089,13 +1091,18 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 			st.Recorder = applyFailed
 		}
 	}
+	return st
+}
+
+// finishGlobalProxyApply syncs the browser MCP row outside globalProxyMu so
+// slow PG/MCP calls never block globalProxyView or concurrent proxy reads.
+func (m *Manager) finishGlobalProxyApply(st *globalProxyApply) {
 	switch synced, err := m.syncBrowserMCPProxy(); {
 	case err != nil:
 		st.BrowserSync = applyFailed
 	case !synced:
 		st.BrowserSync = applySkipped
 	}
-	return st
 }
 
 // ActivateProxyPoolEntry makes a pool entry the global proxy: inside one
@@ -1104,7 +1111,6 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 // agents afterwards, as for SetGlobalProxy.
 func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
-	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
@@ -1112,9 +1118,13 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 		return nil
 	})
 	if err != nil {
+		m.globalProxyMu.Unlock()
 		return e, globalProxyApply{}, err
 	}
-	return e, m.applyGlobalProxy(e.Address), nil
+	st := m.applyGlobalProxyLocked(e.Address)
+	m.globalProxyMu.Unlock()
+	m.finishGlobalProxyApply(&st)
+	return e, st, nil
 }
 
 // UpdateProxyPoolEntry edits a pool entry. When the edit moves the active
@@ -1122,12 +1132,14 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 // is applied here; apply is nil otherwise.
 func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
 	m.globalProxyMu.Lock()
-	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.UpdateProxyPoolEntry(id, edit)
 	if err != nil || !e.Active || e.Address == m.GlobalProxy() {
+		m.globalProxyMu.Unlock()
 		return e, nil, err
 	}
-	st := m.applyGlobalProxy(e.Address)
+	st := m.applyGlobalProxyLocked(e.Address)
+	m.globalProxyMu.Unlock()
+	m.finishGlobalProxyApply(&st)
 	return e, &st, nil
 }
 

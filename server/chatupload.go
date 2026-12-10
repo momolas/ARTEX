@@ -96,7 +96,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := os.OpenRoot(s.m.dir)
 	if err != nil {
-		writeErr(w, 500, "failed to open workspace root: "+err.Error())
+		writeInternalErr(w, "chatUpload: failed to open workspace root", err)
 		return
 	}
 	defer root.Close()
@@ -107,7 +107,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	relDir := filepath.Join(relBase, "uploads")
 	if err := ensureRootRealDir(root, relDir, 0o755); err != nil {
-		writeErr(w, 500, "failed to create directory: "+err.Error())
+		writeInternalErr(w, "chatUpload: failed to create directory", err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
@@ -142,7 +142,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		finalName, err := saveRootChatUpload(root, relDir, name, hdr)
 		if err != nil {
-			writeErr(w, 500, "Save failed: "+err.Error())
+			writeInternalErr(w, "chatUpload: Save failed", err)
 			return
 		}
 		abs := filepath.Join(base, "uploads", finalName)
