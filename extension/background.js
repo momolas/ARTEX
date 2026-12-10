@@ -24,6 +24,29 @@ let session = {
   lastError: "",
 };
 
+let stateLoadPromise = null;
+let flushingPromise = null;
+
+async function ensureStateLoaded() {
+  if (!stateLoadPromise) {
+    stateLoadPromise = (async () => {
+      const saved = await chrome.storage.session.get([
+        "capturing",
+        "tabId",
+        "ingested",
+        "failed",
+        "lastError",
+      ]);
+      session.capturing = Boolean(saved.capturing);
+      session.tabId = saved.tabId ?? null;
+      session.ingested = Number(saved.ingested || 0);
+      session.failed = Number(saved.failed || 0);
+      session.lastError = String(saved.lastError || "");
+    })();
+  }
+  await stateLoadPromise;
+}
+
 async function saveState() {
   await chrome.storage.session.set({
     capturing: session.capturing,
@@ -35,9 +58,57 @@ async function saveState() {
   });
 }
 
+function isLoopbackHost(hostname) {
+  const h = (hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+}
+
+function validateServerUrl(rawUrl, allowInsecureHttp) {
+  const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return { ok: false, error: "Set the ARTEX URL and token first." };
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Invalid ARTEX URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "ARTEX URL must use https:// or http://." };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "ARTEX URL must not embed credentials." };
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname) && !allowInsecureHttp) {
+    return { ok: false, error: "Plain http:// is disallowed off localhost unless lab opt-in is enabled." };
+  }
+  return { ok: true, serverUrl: trimmed, origin: parsed.origin };
+}
+
 async function getConfig() {
-  const { serverUrl = "", token = "" } = await chrome.storage.local.get(["serverUrl", "token"]);
-  return { serverUrl: serverUrl.replace(/\/+$/, ""), token };
+  const localCfg = await chrome.storage.local.get(["serverUrl", "allowInsecureHttp", "token"]);
+  const sessCfg = await chrome.storage.session.get(["token"]);
+  let token = String(sessCfg.token || "").trim();
+  if (!token && localCfg.token) {
+    token = String(localCfg.token).trim();
+    await chrome.storage.session.set({ token });
+    await chrome.storage.local.remove(["token"]);
+  }
+  const serverUrl = String(localCfg.serverUrl || "").trim().replace(/\/+$/, "");
+  return {
+    serverUrl,
+    allowInsecureHttp: Boolean(localCfg.allowInsecureHttp),
+    token,
+  };
+}
+
+async function isSelfCaptureUrl(targetUrl) {
+  try {
+    const { serverUrl } = await getConfig();
+    if (!serverUrl) return false;
+    return new URL(targetUrl).origin === new URL(serverUrl).origin;
+  } catch {
+    return false;
+  }
 }
 
 async function getActiveTabId() {
@@ -46,10 +117,21 @@ async function getActiveTabId() {
 }
 
 async function start() {
+  await ensureStateLoaded();
   if (session.capturing) return { ok: true };
-  const { serverUrl, token } = await getConfig();
+  const { serverUrl, allowInsecureHttp, token } = await getConfig();
   if (!serverUrl || !token) {
     return { ok: false, error: "Set the ARTEX URL and token first." };
+  }
+  const urlCheck = validateServerUrl(serverUrl, allowInsecureHttp);
+  if (!urlCheck.ok) {
+    return { ok: false, error: urlCheck.error };
+  }
+  if (chrome.permissions?.contains) {
+    const hasPerm = await chrome.permissions.contains({ origins: [`${urlCheck.origin}/*`] });
+    if (!hasPerm) {
+      return { ok: false, error: `Click Save settings to grant permission for ${urlCheck.origin}.` };
+    }
   }
   const tabId = await getActiveTabId();
   if (tabId == null) return { ok: false, error: "No active tab." };
@@ -67,6 +149,7 @@ async function start() {
 }
 
 async function stop() {
+  await ensureStateLoaded();
   if (session.capturing && session.tabId != null) {
     await flush();
     try {
@@ -94,6 +177,10 @@ function truncate(s) {
 }
 
 async function queueExchange(info, response) {
+  await ensureStateLoaded();
+  if (await isSelfCaptureUrl(info.url)) {
+    return;
+  }
   const respHeaders = {};
   // CDP hands back response.headers as a plain object (dict), not an array of
   // {name,value} records; iterating it with for...of throws "object is not
@@ -138,17 +225,30 @@ async function queueExchange(info, response) {
 }
 
 async function flush() {
+  await ensureStateLoaded();
+  if (flushingPromise) {
+    return flushingPromise;
+  }
+  flushingPromise = doFlush().finally(() => {
+    flushingPromise = null;
+  });
+  return flushingPromise;
+}
+
+async function doFlush() {
   if (session.queue.length === 0) return;
-  const { serverUrl, token } = await getConfig();
-  if (!serverUrl || !token) {
-    session.lastError = "missing server URL or token";
+  const { serverUrl, allowInsecureHttp, token } = await getConfig();
+  const urlCheck = validateServerUrl(serverUrl, allowInsecureHttp);
+  if (!urlCheck.ok || !token) {
+    session.lastError = urlCheck.ok ? "missing server URL or token" : urlCheck.error;
     await saveState();
     return;
   }
   const batch = session.queue.splice(0, FLUSH_AT);
   try {
-    const res = await fetch(`${serverUrl}/api/traffic/ingest`, {
+    const res = await fetch(`${urlCheck.serverUrl}/api/traffic/ingest`, {
       method: "POST",
+      redirect: "error",
       headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ exchanges: batch }),
     });
@@ -167,50 +267,63 @@ async function flush() {
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (!session.capturing || !source.tabId || source.tabId !== session.tabId) return;
-  if (method === "Network.requestWillBeSent") {
-    const postData = truncate(params.request.postData || "");
-    if (!session.requests.has(params.requestId) && session.requests.size >= MAX_TRACKED) {
-      const oldest = session.requests.keys().next().value;
-      session.requests.delete(oldest);
-    }
-    session.requests.set(params.requestId, {
-      requestId: params.requestId,
-      method: params.request.method,
-      url: params.request.url,
-      headers: params.request.headers,
-      postData,
-    });
-  } else if (method === "Network.responseReceived") {
-    const info = session.requests.get(params.requestId);
-    if (info) info.response = params.response;
-  } else if (method === "Network.loadingFailed") {
-    session.requests.delete(params.requestId);
-  } else if (method === "Network.loadingFinished") {
-    const info = session.requests.get(params.requestId);
-    session.requests.delete(params.requestId);
-    if (!info || !info.response) return;
-    queueExchange(info, info.response).catch((e) => {
-      session.lastError = e.message;
-      saveState();
-    });
-  }
+  ensureStateLoaded()
+    .then(() => {
+      if (!session.capturing || !source.tabId || source.tabId !== session.tabId) return;
+      if (method === "Network.requestWillBeSent") {
+        const postData = truncate(params.request.postData || "");
+        if (!session.requests.has(params.requestId) && session.requests.size >= MAX_TRACKED) {
+          const oldest = session.requests.keys().next().value;
+          session.requests.delete(oldest);
+        }
+        session.requests.set(params.requestId, {
+          requestId: params.requestId,
+          method: params.request.method,
+          url: params.request.url,
+          headers: params.request.headers,
+          postData,
+        });
+      } else if (method === "Network.responseReceived") {
+        const info = session.requests.get(params.requestId);
+        if (info) info.response = params.response;
+      } else if (method === "Network.loadingFailed") {
+        session.requests.delete(params.requestId);
+      } else if (method === "Network.loadingFinished") {
+        const info = session.requests.get(params.requestId);
+        session.requests.delete(params.requestId);
+        if (!info || !info.response) return;
+        queueExchange(info, info.response).catch((e) => {
+          session.lastError = e.message;
+          saveState();
+        });
+      }
+    })
+    .catch(() => {});
 });
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (session.capturing && source.tabId === session.tabId) {
-    // DevTools opened, or the tab navigated somewhere undebaggable: stop
-    // cleanly instead of silently dropping events.
-    session.capturing = false;
-    session.tabId = null;
-    session.lastError = "debugger detached (DevTools opened?)";
-    chrome.action.setBadgeText({ text: "" });
-    saveState();
-  }
+  ensureStateLoaded()
+    .then(() => {
+      if (session.capturing && source.tabId === session.tabId) {
+        // DevTools opened, or the tab navigated somewhere undebaggable: stop
+        // cleanly instead of silently dropping events.
+        session.capturing = false;
+        session.tabId = null;
+        session.lastError = "debugger detached (DevTools opened?)";
+        chrome.action.setBadgeText({ text: "" });
+        return saveState();
+      }
+    })
+    .catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: "unauthorized sender" });
+    return false;
+  }
   (async () => {
+    await ensureStateLoaded();
     switch (msg?.type) {
       case "getState": {
         sendResponse({

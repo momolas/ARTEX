@@ -129,7 +129,7 @@ func Markdown(in Input) string {
 		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
-			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
+			fmt.Fprintf(&b, "%s\n\n", sanitizeReportMarkdown(nz(f.Summary, "")))
 			b.WriteString(qualityBullets(f.Q, true)) // honest proof strength, including its gaps
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n%s\n", fencedBlock(f.PoC))

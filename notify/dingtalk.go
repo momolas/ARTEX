@@ -166,6 +166,9 @@ func validateHTTPURL(raw string) error {
 	if u.Host == "" {
 		return errors.New("missing host name")
 	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) && !allowInsecureHTTP() {
+		return fmt.Errorf("https:// is required for non-loopback notification targets (set %s=1 to allow plain http://)", AllowInsecureHTTPEnv)
+	}
 	if ip := net.ParseIP(u.Hostname()); ip != nil && isBlockedDialIP(ip) && !allowLocalTargets() {
 		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
 	}

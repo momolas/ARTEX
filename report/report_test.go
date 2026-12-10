@@ -494,3 +494,38 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
 	}
 }
+
+func TestReportSanitizesHTMLBeaconsFencesAndCSV(t *testing.T) {
+	body := "Intro <script>alert(1)</script> and ![beacon](https://evil.test/px.png)\n\n````markdown\n<script>inside-fence</script>\n```js\n````\n"
+	out := sanitizeReportMarkdown(body)
+	if strings.Contains(out, "<script>alert") {
+		t.Fatalf("raw HTML outside fence was not neutralized: %s", out)
+	}
+	if !strings.Contains(out, "&lt;script>alert(1)") {
+		t.Fatalf("expected escaped script tag: %s", out)
+	}
+	if !strings.Contains(out, `\![beacon](https://evil.test/px.png)`) {
+		t.Fatalf("expected neutralized image beacon: %s", out)
+	}
+	if !strings.Contains(out, "<script>inside-fence</script>") {
+		t.Fatalf("code fence content must remain verbatim: %s", out)
+	}
+
+	if got := unclosedFenceClosing("~~~python\nx = 1\n```\n"); got != "~~~" {
+		t.Fatalf("expected ~~~ closing fence, got %q", got)
+	}
+	if got := unclosedFenceClosing("````md\ncode\n```\nmore"); got != "````" {
+		t.Fatalf("expected ```` closing fence, got %q", got)
+	}
+
+	for _, c := range []struct{ in, want string }{
+		{"  =cmd()", "'  =cmd()"},
+		{"\t@SUM(1,2)", "'\t@SUM(1,2)"},
+		{"\xef\xbb\xbf+1", "'\xef\xbb\xbf+1"},
+		{"safe", "safe"},
+	} {
+		if got := csvCell(c.in); got != c.want {
+			t.Errorf("csvCell(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

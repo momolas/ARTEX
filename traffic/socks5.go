@@ -480,9 +480,8 @@ func (s *socks5Server) negotiateAuth(conn net.Conn) (paced bool, ok bool) {
 
 	// Credentials are never verified (the username only carries the pace marker),
 	// so username/password grants no more trust than no-auth: both are accepted
-	// from loopback clients only. A non-loopback client is refused whichever
-	// method it offers, so a non-loopback bind is not an open proxy.
-	if !isLoopbackRemote(conn.RemoteAddr()) {
+	// from allowed clients only (loopback by default, or opted-in remote/CIDRs).
+	if !isAllowedProxyClient(conn.RemoteAddr()) {
 		_, _ = conn.Write([]byte{socks5Version, socks5AuthNoAccept})
 		return false, false
 	}

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"net"
 	"strings"
 	"testing"
 )
@@ -99,5 +100,35 @@ func TestProxyAddr(t *testing.T) {
 		if got != c.want {
 			t.Errorf("ProxyAddr(%q) = %q, want %q", c.addr, got, c.want)
 		}
+	}
+}
+
+func TestIsAllowedProxyClientPolicy(t *testing.T) {
+	t.Setenv("ARTEX_PROXY_ALLOW_REMOTE", "")
+	t.Setenv("ARTEX_PROXY_ALLOW_CIDRS", "")
+
+	loopback := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12345}
+	remote := &net.TCPAddr{IP: net.ParseIP("198.51.100.7"), Port: 12345}
+	bridge := &net.TCPAddr{IP: net.ParseIP("172.28.0.5"), Port: 12345}
+
+	if !isAllowedProxyClient(loopback) {
+		t.Fatal("loopback client should always be allowed")
+	}
+	if isAllowedProxyClient(remote) || isAllowedProxyClient(bridge) {
+		t.Fatal("non-loopback client should be refused by default")
+	}
+
+	t.Setenv("ARTEX_PROXY_ALLOW_CIDRS", "172.28.0.0/16")
+	if !isAllowedProxyClient(bridge) {
+		t.Fatal("CIDR-allowlisted bridge client should be allowed")
+	}
+	if isAllowedProxyClient(remote) {
+		t.Fatal("non-allowlisted remote client should stay refused")
+	}
+
+	t.Setenv("ARTEX_PROXY_ALLOW_CIDRS", "")
+	t.Setenv("ARTEX_PROXY_ALLOW_REMOTE", "1")
+	if !isAllowedProxyClient(remote) {
+		t.Fatal("remote client should be allowed with ARTEX_PROXY_ALLOW_REMOTE=1")
 	}
 }

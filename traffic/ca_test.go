@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -174,5 +175,26 @@ func TestOpenRefusesCertificateWithoutKey(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(caDir, caKeyName)); !os.IsNotExist(err) {
 		t.Errorf("a key was created beside the stale certificate: %v", err)
+	}
+}
+
+func TestOpenCAGeneratesRandomSerialAndServerAuthOnlyEKU(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "traffic")
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+
+	ca, err := loadCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ca.GetRootCA()
+	if root.SerialNumber == nil || root.SerialNumber.Sign() <= 0 {
+		t.Fatalf("expected positive serial number, got %v", root.SerialNumber)
+	}
+	if len(root.ExtKeyUsage) != 1 || !slices.Equal(root.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}) {
+		t.Fatalf("expected ExtKeyUsage=[ServerAuth], got %v", root.ExtKeyUsage)
 	}
 }

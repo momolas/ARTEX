@@ -221,7 +221,14 @@ func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
 		st.consumed = len(msgs)
 	}
 	fresh := append([]*mproxy.WebSocketMessage(nil), msgs[st.consumed:]...)
+	for i := st.consumed; i < len(msgs); i++ {
+		msgs[i] = nil
+	}
 	st.consumed = len(msgs)
+	if st.consumed >= 256 {
+		ws.Messages = nil
+		st.consumed = 0
+	}
 	unlock()
 	rows := make([]streamRow, 0, len(fresh))
 	for _, m := range fresh {
@@ -254,7 +261,14 @@ func sseEventsSince(sse *mproxy.SSEData, st *streamState) []streamRow {
 		st.consumed = len(events)
 	}
 	fresh := append([]*mproxy.SSEEvent(nil), events[st.consumed:]...)
+	for i := st.consumed; i < len(events); i++ {
+		events[i] = nil
+	}
 	st.consumed = len(events)
+	if st.consumed >= 256 {
+		sse.Events = nil
+		st.consumed = 0
+	}
 	unlock()
 	rows := make([]streamRow, 0, len(fresh))
 	for _, e := range fresh {

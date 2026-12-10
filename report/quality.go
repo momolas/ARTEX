@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -145,10 +146,10 @@ func qualityNarrative(q Quality) string {
 		return ""
 	}
 	var b strings.Builder
-	if s := strings.TrimSpace(q.ConfidenceRationale); s != "" {
+	if s := sanitizeReportMarkdown(strings.TrimSpace(q.ConfidenceRationale)); s != "" {
 		fmt.Fprintf(&b, "**Confidence rationale**:\n\n%s\n\n", s)
 	}
-	if s := strings.TrimSpace(q.Counterevidence); s != "" {
+	if s := sanitizeReportMarkdown(strings.TrimSpace(q.Counterevidence)); s != "" {
 		fmt.Fprintf(&b, "**Counterevidence**:\n\n%s\n\n", s)
 	}
 	return b.String()
@@ -186,7 +187,7 @@ func detailedReportFull(body, heading string) string {
 }
 
 func detailedReportLimit(body, heading string, limit int) string {
-	s := strings.TrimSpace(body)
+	s := sanitizeReportMarkdown(strings.TrimSpace(body))
 	if s == "" {
 		return ""
 	}
@@ -196,12 +197,12 @@ func detailedReportLimit(body, heading string, limit int) string {
 			cut = cut[:len(cut)-1] // never split a rune
 		}
 		cut = strings.TrimSpace(cut)
-		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
+		// Rune safety is not enough: a cut inside an open fence would swallow the
 		// truncation note — and every section after it, other findings included — into
-		// the stale code block. Close the fence before the note so the rest of the
-		// document still parses as the document.
-		if unbalancedFence(cut) {
-			cut += "\n```"
+		// the stale code block. Close the matching fence before the note so the rest of
+		// the document still parses as the document.
+		if closing := unclosedFenceClosing(cut); closing != "" {
+			cut += "\n" + closing
 		}
 		return heading + "\n\n" + cut +
 			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
@@ -209,18 +210,89 @@ func detailedReportLimit(body, heading string, limit int) string {
 	return heading + "\n\n" + s + "\n\n"
 }
 
-// unbalancedFence reports whether s ends inside an open fenced code block, i.e.
-// whether it holds an odd number of fence delimiters. A delimiter is a line whose
-// first non-space content is ``` — an opening fence with an info string and a bare
-// closing fence both count, which is exactly what a Markdown renderer pairs up.
+var (
+	rawHTMLTagRe      = regexp.MustCompile(`<([A-Za-z/?!])`)
+	remoteImgBeaconRe = regexp.MustCompile(`(?i)!\[([^\]\n]*)\]\(\s*(https?://|//|data:)`)
+)
+
+// sanitizeReportMarkdown neutralizes raw HTML tags and auto-fetched remote image
+// beacons outside fenced code blocks so exported Markdown never acts as an HTML
+// injection or tracking vector in external viewers.
+func sanitizeReportMarkdown(s string) string {
+	if s == "" {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	var openChar byte
+	var openLen int
+	for i, line := range lines {
+		if ch, n, rest, ok := parseFenceDelimiter(line); ok {
+			if openChar == 0 {
+				if !(ch == '`' && strings.ContainsRune(rest, '`')) {
+					openChar, openLen = ch, n
+				}
+			} else if ch == openChar && n >= openLen && strings.TrimSpace(rest) == "" {
+				openChar, openLen = 0, 0
+			}
+			continue
+		}
+		if openChar != 0 {
+			continue
+		}
+		sanitized := remoteImgBeaconRe.ReplaceAllString(line, `\![$1]($2`)
+		sanitized = rawHTMLTagRe.ReplaceAllString(sanitized, "&lt;$1")
+		lines[i] = sanitized
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseFenceDelimiter(line string) (ch byte, count int, rest string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	if trimmed[0] != '`' && trimmed[0] != '~' {
+		return 0, 0, "", false
+	}
+	ch = trimmed[0]
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, "", false
+	}
+	return ch, count, trimmed[count:], true
+}
+
+// unbalancedFence reports whether s ends inside an open fenced code block.
 func unbalancedFence(s string) bool {
-	fences := 0
+	return unclosedFenceClosing(s) != ""
+}
+
+// unclosedFenceClosing returns the matching closing fence delimiter if s ends
+// inside an open ``` or ~~~ code block (tracking fence character and length >= 3).
+func unclosedFenceClosing(s string) string {
+	var openChar byte
+	var openLen int
 	for line := range strings.SplitSeq(s, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
-			fences++
+		ch, n, rest, ok := parseFenceDelimiter(line)
+		if !ok {
+			continue
+		}
+		if openChar == 0 {
+			if !(ch == '`' && strings.ContainsRune(rest, '`')) {
+				openChar, openLen = ch, n
+			}
+			continue
+		}
+		if ch == openChar && n >= openLen && strings.TrimSpace(rest) == "" {
+			openChar, openLen = 0, 0
 		}
 	}
-	return fences%2 == 1
+	if openChar == 0 {
+		return ""
+	}
+	return strings.Repeat(string(openChar), openLen)
 }
 
 // verificationLabel renders a verification state for a human-readable document.

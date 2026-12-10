@@ -9,6 +9,7 @@ services:
       # Empty in .env falls back to the bundled sidecar. Point it at an external
       # sidecar to keep this one unused (the container still starts, harmlessly).
       ARTEX_GHIDRA_URL: ${ARTEX_GHIDRA_URL:-http://ghidra:9090}
+      ARTEX_GHIDRA_ALLOW_INSECURE_HTTP: ${ARTEX_GHIDRA_ALLOW_INSECURE_HTTP:-1}
       ARTEX_GHIDRA_API_KEY: ${ARTEX_GHIDRA_API_KEY:-}
     networks:
       - default

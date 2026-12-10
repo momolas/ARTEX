@@ -78,14 +78,19 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 // TestDoJSONIncludesResponseSnippet covers snippet: the peer's error description
 // must come back, otherwise the user only knows "it failed" without knowing why
 // the peer refused.
-func TestDoJSONIncludesResponseSnippet(t *testing.T) {
+// TestDoJSONOmitsPeerBodyFromErrors confirms HTTP status errors are returned
+// without echoing raw peer response bodies into last_error or API callers.
+func TestDoJSONOmitsPeerBodyFromErrors(t *testing.T) {
 	srv := replyServer(t, 400, `{"error":"invalid webhook token"}`)
 	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
 	if err == nil {
 		t.Fatal("should error")
 	}
-	if !strings.Contains(err.Error(), "invalid webhook token") {
-		t.Errorf("error message should bring back the peer's description, got %v", err)
+	if !strings.Contains(err.Error(), "HTTP 400") {
+		t.Errorf("error message should retain HTTP status code, got %v", err)
+	}
+	if strings.Contains(err.Error(), "invalid webhook token") {
+		t.Errorf("error message must not echo peer body snippet, got %v", err)
 	}
 }
 

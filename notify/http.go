@@ -39,10 +39,25 @@ import (
 // receivers on 127.0.0.1, and without turning it on they would all be stopped by
 // the guard.
 const AllowLocalTargetsEnv = "ARTEX_NOTIFY_ALLOW_LOCAL"
+const AllowInsecureHTTPEnv = "ARTEX_NOTIFY_ALLOW_INSECURE_HTTP"
 
 func allowLocalTargets() bool {
 	v := strings.TrimSpace(os.Getenv(AllowLocalTargetsEnv))
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func allowInsecureHTTP() bool {
+	v := strings.TrimSpace(os.Getenv(AllowInsecureHTTPEnv))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(host, "."), "["), "]"))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // isBlockedDialIP reports whether the target IP belongs to the ranges "not
@@ -205,12 +220,12 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	// 429 (rate limit) and 408 (timeout) are worth retrying; the remaining 4xx
 	// are configuration or permission problems, and retrying is pointless.
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
-		return nil, fmt.Errorf("peer rate limit or timeout (HTTP %d): %s", resp.StatusCode, snippet(raw))
+		return nil, fmt.Errorf("peer rate limit or timeout (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode >= 500 {
-		return nil, fmt.Errorf("peer server error (HTTP %d): %s", resp.StatusCode, snippet(raw))
+		return nil, fmt.Errorf("peer server error (HTTP %d)", resp.StatusCode)
 	}
-	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d): %s", resp.StatusCode, snippet(raw)))
+	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d)", resp.StatusCode))
 }
 
 // snippet compresses a response body into a one-line short text for error

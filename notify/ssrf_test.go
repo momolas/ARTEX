@@ -115,12 +115,17 @@ func TestValidateHTTPURLRejectsLiteralPrivateTargets(t *testing.T) {
 			t.Errorf("%s should be rejected at configuration time", raw)
 		}
 	}
-	// Public addresses and private-network addresses pass as usual (private
-	// networks are left to the dial phase, which does not block them).
-	for _, raw := range []string{"https://oapi.dingtalk.com/robot/send", "http://10.0.0.9/hook"} {
-		if err := validateHTTPURL(raw); err != nil {
-			t.Errorf("%s should pass validation: %v", raw, err)
-		}
+	// Non-loopback plain http:// is refused by default unless ARTEX_NOTIFY_ALLOW_INSECURE_HTTP=1.
+	t.Setenv(AllowInsecureHTTPEnv, "")
+	if err := validateHTTPURL("http://10.0.0.9/hook"); err == nil {
+		t.Error("http://10.0.0.9/hook should be rejected when ARTEX_NOTIFY_ALLOW_INSECURE_HTTP is unset")
+	}
+	if err := validateHTTPURL("https://oapi.dingtalk.com/robot/send"); err != nil {
+		t.Errorf("https://oapi.dingtalk.com/robot/send should pass validation: %v", err)
+	}
+	t.Setenv(AllowInsecureHTTPEnv, "1")
+	if err := validateHTTPURL("http://10.0.0.9/hook"); err != nil {
+		t.Errorf("http://10.0.0.9/hook should pass with %s=1: %v", AllowInsecureHTTPEnv, err)
 	}
 }
 

@@ -110,3 +110,15 @@ func TestTemplateCanOnlyProduceJSON(t *testing.T) {
 		t.Errorf("the error message should indicate a JSON problem, got %v", err)
 	}
 }
+
+func TestWebhookTemplateAndBodyCaps(t *testing.T) {
+	tooBigTpl := `{"t":"` + strings.Repeat("a", maxWebhookTemplateBytes) + `"}`
+	if err := (webhookChannel{}).Validate(map[string]any{"url": "https://example.com/hook", "body_template": tooBigTpl}); err == nil {
+		t.Fatal("expected oversized body_template to be rejected")
+	}
+	hugeMsg := singleMsg()
+	hugeMsg.Items[0].Summary = strings.Repeat("x", maxWebhookBodyBytes+1024)
+	if _, err := renderWebhookBody(`{"s":{{json .Items}}}`, hugeMsg); err == nil {
+		t.Fatal("expected oversized rendered body to fail")
+	}
+}

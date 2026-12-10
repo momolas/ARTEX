@@ -80,7 +80,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
 		q := qualityFromDBFinding(f)
 		b.WriteString(qualityBullets(q, false))
-		if s := strings.TrimSpace(f.Summary); s != "" {
+		if s := sanitizeReportMarkdown(strings.TrimSpace(f.Summary)); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
 		if e := strings.TrimSpace(f.Evidence); e != "" {
@@ -111,7 +111,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	q := qualityFromDBFinding(f)
 	b.WriteString(qualityBullets(q, false))
-	if s := strings.TrimSpace(f.Summary); s != "" {
+	if s := sanitizeReportMarkdown(strings.TrimSpace(f.Summary)); s != "" {
 		fmt.Fprintf(&b, "## Summary\n\n%s\n\n", s)
 	}
 	if e := strings.TrimSpace(f.Evidence); e != "" {
@@ -228,15 +228,22 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 }
 
 // csvCell prefixes cells that spreadsheet apps treat as formulas. encoding/csv
-// only quotes delimiters; Excel/LibreOffice still evaluate a leading
-// '=', '+', '-', '@', tab, or CR when the file is opened.
+// only quotes delimiters; Excel/LibreOffice still evaluate leading '=', '+',
+// '-', '@', tab, CR/LF, or formula characters preceded by leading whitespace/BOM.
 func csvCell(s string) string {
 	if s == "" {
 		return s
 	}
 	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '=', '+', '-', '@', '\t', '\r', '\n':
 		return "'" + s
+	}
+	trimmed := strings.TrimLeft(s, " \t\r\n\xef\xbb\xbf")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
 	}
 	return s
 }
@@ -261,7 +268,8 @@ func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
 	for i, b := range f.TrafficBindings {
 		fmt.Fprintf(&out, "%d. **Evidence #%d · %s** — `%s %s`, status %d\n", i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
 		if b.Note != "" {
-			fmt.Fprintf(&out, "   %s\n", strings.ReplaceAll(b.Note, "\n", "\n   "))
+			note := sanitizeReportMarkdown(b.Note)
+			fmt.Fprintf(&out, "   %s\n", strings.ReplaceAll(note, "\n", "\n   "))
 		}
 		if attachments {
 			fmt.Fprintf(&out, "   [Request message](evidence/%d/%d/request.http) · [Response message](evidence/%d/%d/response.http)\n", f.ID, b.ID, f.ID, b.ID)

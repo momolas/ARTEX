@@ -16,13 +16,31 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
+
+const AllowInsecureHTTPEnv = "ARTEX_GHIDRA_ALLOW_INSECURE_HTTP"
+
+func allowInsecureHTTP() bool {
+	v := strings.TrimSpace(os.Getenv(AllowInsecureHTTPEnv))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(host, "."), "["), "]"))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
 
 // maxResponseBytes bounds what a single call may pull into memory. Decompiled
 // functions are the largest legitimate payload; anything above this is a
@@ -74,6 +92,9 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	}
 	if u.User != nil {
 		return nil, errors.New("ghidra URL must not contain embedded credentials; use ARTEX_GHIDRA_API_KEY")
+	}
+	if scheme == "http" && !isLoopbackHost(u.Hostname()) && !allowInsecureHTTP() {
+		return nil, fmt.Errorf("ghidra URL must use https:// for non-loopback hosts (set %s=1 to allow plain http://)", AllowInsecureHTTPEnv)
 	}
 	return u, nil
 }
@@ -200,7 +221,8 @@ func (c *Client) Upload(ctx context.Context, filename string, r io.Reader) (json
 	if c.baseErr != nil {
 		return nil, c.baseErr
 	}
-	if strings.TrimSpace(filename) == "" {
+	cleanName := filepath.Base(strings.TrimSpace(filename))
+	if cleanName == "" || cleanName == "." || cleanName == ".." {
 		return nil, errors.New("filename is required")
 	}
 	limit := c.maxUploadBytes
@@ -210,7 +232,7 @@ func (c *Client) Upload(ctx context.Context, filename string, r io.Reader) (json
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
-		part, err := mw.CreateFormFile("file", filename)
+		part, err := mw.CreateFormFile("file", cleanName)
 		if err == nil {
 			n, copyErr := io.Copy(part, io.LimitReader(r, limit+1))
 			if copyErr != nil {

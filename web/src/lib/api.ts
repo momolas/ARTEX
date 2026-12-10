@@ -9,7 +9,6 @@ import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
@@ -132,6 +131,7 @@ import type {
 
 // Combined file data per attachment upload; matches maxChatUpload in server/chatupload.go.
 const MAX_CHAT_UPLOAD_BYTES = 512 * 1024 * 1024;
+const encPath = (p: string) => p.split("/").map(encodeURIComponent).join("/");
 
 export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 
@@ -154,7 +154,9 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) {
-    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    const mod = await import("@/lib/mock/handler");
+    const runMock = mod.default ?? mod.mockHandle;
+    const result = await runMock<T>(init?.method ?? "GET", path, init?.body ?? null);
     if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
       window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
     }
@@ -398,19 +400,22 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
-  updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
-  setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
-  renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
-  pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
+  updateTask: (id: string, input: { name?: string; pinned?: boolean }) =>
+    patch<Task>(`/tasks/${encodeURIComponent(id)}`, input),
+  setTaskTargetGate: (id: string, targetGate: boolean) =>
+    patch<Task>(`/tasks/${encodeURIComponent(id)}`, { target_gate: targetGate }),
+  renameTask: (id: string, name: string) => patch<Task>(`/tasks/${encodeURIComponent(id)}`, { name }),
+  pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${encodeURIComponent(id)}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
-  taskCredentials: (id: string) => get<TaskCredential[]>(`/tasks/${id}/credentials`).then((r) => arr(r)),
+  taskCredentials: (id: string) =>
+    get<TaskCredential[]>(`/tasks/${encodeURIComponent(id)}/credentials`).then((r) => arr(r)),
   addTaskCredential: (id: string, input: TaskCredentialInput) =>
-    post<TaskCredential>(`/tasks/${id}/credentials`, input),
-  deleteTaskCredential: (id: string, cid: number) => del(`/tasks/${id}/credentials/${cid}`),
+    post<TaskCredential>(`/tasks/${encodeURIComponent(id)}/credentials`, input),
+  deleteTaskCredential: (id: string, cid: number) => del(`/tasks/${encodeURIComponent(id)}/credentials/${cid}`),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),
   updateTaskCategory: (taskId: string, categoryId?: number) =>
-    patch<Task>(`/tasks/${taskId}/category`, { category_id: categoryId ?? null }),
+    patch<Task>(`/tasks/${encodeURIComponent(taskId)}/category`, { category_id: categoryId ?? null }),
   // omitting categoryId / undefined = move out of the category (the backend receives null)
   updateTasksCategory: (taskIds: string[], categoryId?: number) =>
     post<{ items: BatchCategoryItem[]; category: TaskCategory | null }>("/tasks/category/batch", {
@@ -435,14 +440,17 @@ export const api = {
       llm_failover_state: string;
       reopened_intents: number;
       switch_event?: Activity;
-    }>(`/tasks/${id}/llm`, {
+    }>(`/tasks/${encodeURIComponent(id)}/llm`, {
       llm_profile_ids: llmProfileIds,
       active_llm_profile_id: activeLLMProfileId ?? null,
       llm_rotate: llmRotate,
     }),
-  deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
+  deleteTask: (id: string, options: DeleteTaskOptions) =>
+    del<DeleteTaskResult>(`/tasks/${encodeURIComponent(id)}`, options),
   controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
-    post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+    post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${encodeURIComponent(id)}/control`, {
+      action,
+    }),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;
@@ -450,7 +458,7 @@ export const api = {
       timeout_seconds: number;
       deadline_at: number;
       remaining_seconds: number;
-    }>(`/tasks/${id}/extend`, { seconds }),
+    }>(`/tasks/${encodeURIComponent(id)}/extend`, { seconds }),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
@@ -492,20 +500,30 @@ export const api = {
       id: number;
       state: "paused" | "open" | "deleted" | "";
       deleted?: { intents: number; facts: number; findings: number; activities: number };
-    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "", mode: mode ?? "soft" }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/control`, {
+      action,
+      reason: reason ?? "",
+      mode: mode ?? "soft",
+    }),
   sendWorkerMessage: (taskId: string, intentId: string, message: string, requestId: string) =>
     post<{
       id: number;
       state: "running";
       accepted: true;
       request_id: string;
-    }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
-  taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/messages`, {
+      message,
+      request_id: requestId,
+    }),
+  taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${encodeURIComponent(id)}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>
-    post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
+    post<{ id: string; reopened: number }>(
+      `/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/rerun`,
+    ),
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
-  rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
+  rerunBlocked: (taskId: string) =>
+    post<{ id: string; reopened: number }>(`/tasks/${encodeURIComponent(taskId)}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
@@ -521,56 +539,69 @@ export const api = {
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
       gaps?: { kind: string; surface?: string; risk_area: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
-    }>(`/tasks/${id}/coverage`),
+    }>(`/tasks/${encodeURIComponent(id)}/coverage`),
   // Asset coverage graph: every in-scope asset + root-domain/company nodes used for connection, with tested/in_scope.
-  taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${id}/coverage-graph`),
+  taskCoverageGraph: (id: string) => get<CoverageGraphData>(`/tasks/${encodeURIComponent(id)}/coverage-graph`),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- Goal management (overview) ----
   // All goals of this task (text/vulnclass/state).
   taskGoals: (id: string) =>
-    get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals) })),
+    get<{ goals: TaskGoal[] | null }>(`/tasks/${encodeURIComponent(id)}/goals`).then((response) => ({
+      goals: arr(response.goals),
+    })),
   // Manually add a goal: write it into the graph, notify the planner, revive the task.
   addGoal: (id: string, text: string, vulnclass?: string) =>
-    post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
+    post<TaskGoal>(`/tasks/${encodeURIComponent(id)}/goals`, { text, vulnclass: vulnclass ?? "" }),
   // Manually edit goal text (and vulnclass): notify the planner it changed "from old to new", revive the task.
   updateGoal: (id: string, goalId: string, text: string, vulnclass?: string) =>
-    patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
+    patch<TaskGoal>(`/tasks/${encodeURIComponent(id)}/goals/${encodeURIComponent(goalId)}`, {
+      text,
+      vulnclass: vulnclass ?? "",
+    }),
   // Manually delete a goal (hard delete): notify the planner; deleting does not revive the task.
-  deleteGoal: (id: string, goalId: string) => del<{ ok: boolean }>(`/tasks/${id}/goals/${goalId}`),
+  deleteGoal: (id: string, goalId: string) =>
+    del<{ ok: boolean }>(`/tasks/${encodeURIComponent(id)}/goals/${encodeURIComponent(goalId)}`),
 
   // ---- Operation constraints management (overview) ----
   // All operation constraints of this task (allow/deny).
   taskConstraints: (id: string) =>
-    get<{ constraints: TaskConstraint[] | null }>(`/tasks/${id}/constraints`).then((response) => ({
+    get<{ constraints: TaskConstraint[] | null }>(`/tasks/${encodeURIComponent(id)}/constraints`).then((response) => ({
       constraints: arr(response.constraints),
     })),
   // Add a constraint (no planner notification; the next planning round reads it naturally).
   addConstraint: (id: string, text: string, kind: TaskConstraint["kind"]) =>
-    post<TaskConstraint>(`/tasks/${id}/constraints`, { text, kind }),
+    post<TaskConstraint>(`/tasks/${encodeURIComponent(id)}/constraints`, { text, kind }),
   // Edit a constraint (text + allow/deny).
   updateConstraint: (id: string, constraintId: string, text: string, kind: TaskConstraint["kind"]) =>
-    patch<TaskConstraint>(`/tasks/${id}/constraints/${constraintId}`, { text, kind }),
+    patch<TaskConstraint>(`/tasks/${encodeURIComponent(id)}/constraints/${encodeURIComponent(constraintId)}`, {
+      text,
+      kind,
+    }),
   // Delete a constraint.
   deleteConstraint: (id: string, constraintId: string) =>
-    del<{ ok: boolean }>(`/tasks/${id}/constraints/${constraintId}`),
+    del<{ ok: boolean }>(`/tasks/${encodeURIComponent(id)}/constraints/${encodeURIComponent(constraintId)}`),
 
   // ---- Task-level asset interception/allow rules (overview) ----
   taskInterceptRules: (id: string) =>
-    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
+    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${encodeURIComponent(id)}/intercept-rules`).then((r) =>
+      arr(r.rules),
+    ),
   createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>
-    post<AssetInterceptRule>(`/tasks/${id}/intercept-rules`, rule),
+    post<AssetInterceptRule>(`/tasks/${encodeURIComponent(id)}/intercept-rules`, rule),
   updateTaskInterceptRule: (id: string, ruleId: number, rule: AssetInterceptRuleInput) =>
-    put<AssetInterceptRule>(`/tasks/${id}/intercept-rules/${ruleId}`, rule),
+    put<AssetInterceptRule>(`/tasks/${encodeURIComponent(id)}/intercept-rules/${ruleId}`, rule),
   deleteTaskInterceptRule: (id: string, ruleId: number) =>
-    del<{ deleted: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}`),
+    del<{ deleted: boolean }>(`/tasks/${encodeURIComponent(id)}/intercept-rules/${ruleId}`),
   toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
+    post<{ ok: boolean; enabled: boolean }>(`/tasks/${encodeURIComponent(id)}/intercept-rules/${ruleId}/toggle`, {
+      enabled,
+    }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${encodeURIComponent(id)}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
-  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${encodeURIComponent(id)}/egress`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
@@ -648,7 +679,7 @@ export const api = {
   // Server-side paginated: pass limit/offset, get back the page + full match total.
   assets: (type = "", limit = 50, offset = 0, companyId: number | null = null) =>
     get<{ count: number; total: number; assets: Asset[] }>(
-      `/assets?type=${type}&limit=${limit}&offset=${offset}${companyId ? `&company_id=${companyId}` : ""}`,
+      `/assets?type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}${companyId ? `&company_id=${companyId}` : ""}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
   searchAssets: (dsl: string, type = "", limit = 50, offset = 0, companyId: number | null = null) =>
     get<{ count: number; total: number; assets: Asset[] }>(
@@ -670,15 +701,16 @@ export const api = {
       `/assets?task_id=${encodeURIComponent(taskId)}&dsl=${encodeURIComponent(dsl)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
   attachTaskAssets: (taskId: string, assetIds: number[], sourceSummary: string) =>
-    post<TaskAssetMutation>(`/tasks/${taskId}/assets`, {
+    post<TaskAssetMutation>(`/tasks/${encodeURIComponent(taskId)}/assets`, {
       asset_ids: assetIds,
       source_summary: sourceSummary,
     }),
   registerTaskAssetScopes: (taskId: string, scope: CompanyScopeRule[]) =>
-    post<TaskAssetScopeMutation>(`/tasks/${taskId}/assets`, { scope }),
-  detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
+    post<TaskAssetScopeMutation>(`/tasks/${encodeURIComponent(taskId)}/assets`, { scope }),
+  detachTaskAsset: (taskId: string, assetId: number) =>
+    del<{ detached: number }>(`/tasks/${encodeURIComponent(taskId)}/assets/${assetId}`),
   taskIntentAssets: (taskId: string) =>
-    get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
+    get<{ assets: IntentAsset[] }>(`/tasks/${encodeURIComponent(taskId)}/intent-assets`).then((r) => arr(r.assets)),
 
   // ---- companies (company + asset scope; the single source of ownership) ----
   companies: () => get<Company[]>("/companies").then(arr),
@@ -819,7 +851,7 @@ export const api = {
     contextTask?: string,
   ) => {
     const response = await apiFetch(
-      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      `/exploration/findings/${encodeURIComponent(id)}/traffic/${bindingId}/body?side=${encodeURIComponent(side)}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
     );
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: t("Download failed") }));
@@ -834,10 +866,12 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
   // Vulnerability lineage: the subgraph (nodes + edges) from the vulnerability node back to the task's initial node.
-  findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage`),
-  setFindingStatus: (id: string, status: FindingStatus) => patch<Finding>(`/exploration/findings/${id}`, { status }),
+  findingLineage: (id: string) =>
+    get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${encodeURIComponent(id)}/lineage`),
+  setFindingStatus: (id: string, status: FindingStatus) =>
+    patch<Finding>(`/exploration/findings/${encodeURIComponent(id)}`, { status }),
   setFindingReportState: (id: string, report_state: FindingReportState) =>
-    patch<Finding>(`/exploration/findings/${id}`, { report_state }),
+    patch<Finding>(`/exploration/findings/${encodeURIComponent(id)}`, { report_state }),
   // Bulk triage: one transaction server-side, with a per-id result. Unknown ids
   // come back as found=false instead of failing the whole batch.
   bulkSetFindingStatus: (ids: string[], status: FindingStatus) =>
@@ -850,7 +884,8 @@ export const api = {
       "/exploration/findings/bulk-report-state",
       { ids: ids.map(Number), report_state },
     ),
-  setFindingSeverity: (id: string, severity: Severity) => patch<Finding>(`/exploration/findings/${id}`, { severity }),
+  setFindingSeverity: (id: string, severity: Severity) =>
+    patch<Finding>(`/exploration/findings/${encodeURIComponent(id)}`, { severity }),
   // Save a vulnerability's name/class/severity in one call (inline edit in the findings list); only present fields are sent.
   updateFinding: (
     id: string,
@@ -861,9 +896,10 @@ export const api = {
       status?: FindingStatus;
       report_state?: FindingReportState;
     },
-  ) => patch<Finding>(`/exploration/findings/${id}`, fields),
+  ) => patch<Finding>(`/exploration/findings/${encodeURIComponent(id)}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
-  deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
+  deleteFinding: (id: string) =>
+    del<{ deleted: boolean; id: number }>(`/exploration/findings/${encodeURIComponent(id)}`),
   findingRetests: (id: string) =>
     get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
       arr(r.retests),
@@ -875,7 +911,7 @@ export const api = {
       notes,
     }),
   deepenFinding: (id: string, description: string) =>
-    post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
+    post<FindingDeepenResponse>(`/exploration/findings/${encodeURIComponent(id)}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
   tokenStats: (task?: string) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
@@ -1192,7 +1228,7 @@ export const api = {
     ),
   chat: (message: string, task?: string, attachments?: ChatAttachment[], seg?: number) =>
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
-  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${encodeURIComponent(taskId)}/chat/status`),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
@@ -1217,7 +1253,7 @@ export const api = {
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: `${r.status} ${await r.text()}` }));
     return r.json() as Promise<{ attachments: ChatAttachment[] }>;
   },
-  stopChat: (taskId: string) => post<{ status: string }>(`/tasks/${taskId}/chat/stop`, {}),
+  stopChat: (taskId: string) => post<{ status: string }>(`/tasks/${encodeURIComponent(taskId)}/chat/stop`, {}),
   gc: (ttl = 86400) => post<{ removed: number }>(`/gc?ttl=${ttl}`, {}),
 
   // ---- LLM ----
@@ -1318,7 +1354,7 @@ export const api = {
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy
   }) => post<{ id: number }>("/llm/profiles", p),
-  deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
+  deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${encodeURIComponent(id)}`),
   activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
   // The pool chain's actual order + each profile's breaker state.
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
@@ -1338,11 +1374,11 @@ export const api = {
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),
-  getAgent: (key: string) => get<AgentDetail>(`/agents/${key}`),
+  getAgent: (key: string) => get<AgentDetail>(`/agents/${encodeURIComponent(key)}`),
   createAgent: (key: string, name: string, description = "") => post<Agent>("/agents", { key, name, description }),
   updateAgent: (key: string, name: string, description = "") =>
-    patch<{ ok: boolean }>(`/agents/${key}`, { name, description }),
-  deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${key}`),
+    patch<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}`, { name, description }),
+  deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${encodeURIComponent(key)}`),
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
@@ -1377,27 +1413,30 @@ export const api = {
     post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments }),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
-    put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
-  resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),
+    put<{ version: number }>(`/agents/${encodeURIComponent(key)}/prompt`, { template, note }),
+  resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${encodeURIComponent(key)}/prompt/reset`, {}),
   // Wrap-up prompt (the settlement prompt for timeout/step exhaustion); an empty prompt
   // clears the override and uses the built-in default; omitting max_turns leaves it untouched, passing 0 uses the built-in default turn count
   saveAgentWrapup: (key: string, prompt: string, maxTurns?: number) =>
-    put<{ ok: boolean }>(`/agents/${key}/wrapup`, { prompt, max_turns: maxTurns }),
+    put<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}/wrapup`, { prompt, max_turns: maxTurns }),
   resetAgentWrapup: (key: string) =>
-    post<{ ok: boolean; wrapup_default: string; wrapup_max_turns_default: number }>(`/agents/${key}/wrapup/reset`, {}),
+    post<{ ok: boolean; wrapup_default: string; wrapup_max_turns_default: number }>(
+      `/agents/${encodeURIComponent(key)}/wrapup/reset`,
+      {},
+    ),
   // Task-level timeout wrap-up prompt (worker/planner only); an empty prompt clears the override and uses the built-in default
   saveAgentTaskTimeoutWrapup: (key: string, prompt: string, maxTurns?: number) =>
-    put<{ ok: boolean }>(`/agents/${key}/wrapup/task-timeout`, { prompt, max_turns: maxTurns }),
+    put<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}/wrapup/task-timeout`, { prompt, max_turns: maxTurns }),
   resetAgentTaskTimeoutWrapup: (key: string) =>
     post<{ ok: boolean; task_timeout_wrapup_default: string; task_timeout_wrapup_max_turns_default: number }>(
-      `/agents/${key}/wrapup/task-timeout/reset`,
+      `/agents/${encodeURIComponent(key)}/wrapup/task-timeout/reset`,
       {},
     ),
   // P3 triggers (custom agents only)
   agentTriggers: (key: string) =>
-    get<{ triggers: AgentTrigger[] }>(`/agents/${key}/triggers`).then((r) => arr(r.triggers)),
+    get<{ triggers: AgentTrigger[] }>(`/agents/${encodeURIComponent(key)}/triggers`).then((r) => arr(r.triggers)),
   createTrigger: (key: string, t: Omit<AgentTrigger, "id" | "agent_key" | "last_fire">) =>
-    post<AgentTrigger>(`/agents/${key}/triggers`, t),
+    post<AgentTrigger>(`/agents/${encodeURIComponent(key)}/triggers`, t),
   updateTrigger: (id: number, t: Omit<AgentTrigger, "id" | "agent_key" | "last_fire">) =>
     patch<{ ok: boolean }>(`/triggers/${id}`, t),
   deleteTrigger: (id: number) => del<{ deleted: number }>(`/triggers/${id}`),
@@ -1413,22 +1452,26 @@ export const api = {
       trigger_merge_mode?: "by_task" | "all" | "none";
       trigger_max_parallel?: number;
     },
-  ) => put<{ ok: boolean }>(`/agents/${key}/config`, patch),
+  ) => put<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}/config`, patch),
   agentPromptVersions: (key: string) =>
-    get<{ versions: PromptVersion[] }>(`/agents/${key}/prompts`).then((r) => arr(r.versions)),
+    get<{ versions: PromptVersion[] }>(`/agents/${encodeURIComponent(key)}/prompts`).then((r) => arr(r.versions)),
   agentVariables: (key: string) =>
-    get<{ variables: PromptVar[] }>(`/agents/${key}/variables`).then((r) => arr(r.variables)),
+    get<{ variables: PromptVar[] }>(`/agents/${encodeURIComponent(key)}/variables`).then((r) => arr(r.variables)),
   previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
-    post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
-  getAgentVisibility: (key: string) => get<{ mcp: number[]; skill: string[] }>(`/agents/${key}/visibility`),
+    post<{ rendered: string; error?: string }>(`/agents/${encodeURIComponent(key)}/prompt/preview`, {
+      template,
+      sample,
+    }),
+  getAgentVisibility: (key: string) =>
+    get<{ mcp: number[]; skill: string[] }>(`/agents/${encodeURIComponent(key)}/visibility`),
   setAgentVisibility: (key: string, mcp: number[], skill: string[]) =>
-    put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill }),
+    put<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}/visibility`, { mcp, skill }),
 
   // ---- tools (built-in tool catalog) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),
   saveTool: (key: string, patch: Pick<Tool, "description" | "schema" | "agents" | "enabled">) =>
-    put<{ ok: boolean }>(`/tools/${key}`, patch),
-  resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${key}/reset`, {}),
+    put<{ ok: boolean }>(`/tools/${encodeURIComponent(key)}`, patch),
+  resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${encodeURIComponent(key)}/reset`, {}),
   // custom tools
   createCustomTool: (
     t: Pick<Tool, "key" | "description" | "schema" | "agents" | "enabled" | "kind" | "exec" | "deferred">,
@@ -1436,8 +1479,8 @@ export const api = {
   updateCustomTool: (
     key: string,
     t: Pick<Tool, "description" | "schema" | "agents" | "enabled" | "kind" | "exec" | "deferred">,
-  ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
-  deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
+  ) => put<{ ok: boolean }>(`/tools/custom/${encodeURIComponent(key)}`, t),
+  deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${encodeURIComponent(key)}`),
   testCustomTool: (body: {
     key?: string;
     kind: string;
@@ -1506,31 +1549,37 @@ export const api = {
     if (!r.ok) throw new Error(body?.error || t("Upload failed ({status})", { status: r.status }));
     return body;
   },
-  deleteSkill: (name: string) => del<{ deleted: string }>(`/skills/${name}`),
+  deleteSkill: (name: string) => del<{ deleted: string }>(`/skills/${encodeURIComponent(name)}`),
   updateSkillMeta: (
     name: string,
     meta: { mcps?: string[]; description?: string; license?: string; compatibility?: string },
-  ) => put<{ ok: boolean }>(`/skills/${name}/meta`, meta),
-  createSkillDir: (skill: string, path: string) => post<{ dir: string }>(`/skills/${skill}/dirs`, { path }),
-  skillFiles: (name: string) => get<{ files: string[] }>(`/skills/${name}/files`).then((r) => r.files),
+  ) => put<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/meta`, meta),
+  createSkillDir: (skill: string, path: string) =>
+    post<{ dir: string }>(`/skills/${encodeURIComponent(skill)}/dirs`, { path }),
+  skillFiles: (name: string) =>
+    get<{ files: string[] }>(`/skills/${encodeURIComponent(name)}/files`).then((r) => r.files),
   readSkillFile: (name: string, file: string) =>
-    get<{ content: string; file: string }>(`/skills/${name}/files/${file}`).then((r) => r.content),
+    get<{ content: string; file: string }>(`/skills/${encodeURIComponent(name)}/files/${encPath(file)}`).then(
+      (r) => r.content,
+    ),
   writeSkillFile: (name: string, file: string, content: string) =>
-    put<{ ok: boolean }>(`/skills/${name}/files/${file}`, { content }),
-  deleteSkillPath: (skill: string, path: string) => del<{ deleted: string }>(`/skills/${skill}/files/${path}`),
+    put<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/files/${encPath(file)}`, { content }),
+  deleteSkillPath: (skill: string, path: string) =>
+    del<{ deleted: string }>(`/skills/${encodeURIComponent(skill)}/files/${encPath(path)}`),
   skillUsage: (name: string, limit = 50) =>
-    get<{ calls: SkillCall[] }>(`/skills/${name}/usage?limit=${limit}`).then((r) => arr(r.calls)),
+    get<{ calls: SkillCall[] }>(`/skills/${encodeURIComponent(name)}/usage?limit=${limit}`).then((r) => arr(r.calls)),
   missingSkills: (limit = 20) =>
     get<{ missing: MissingSkill[] }>(`/skills/missing?limit=${limit}`).then((r) => arr(r.missing)),
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>
-    get<{ agents: string[] }>(`/visibility/${kind}/${id}`).then((r) => arr(r.agents)),
+    get<{ agents: string[] }>(`/visibility/${encodeURIComponent(kind)}/${id}`).then((r) => arr(r.agents)),
   toggleVisibility: (agentId: string, kind: string, resourceId: number, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/toggle", { agent_id: agentId, kind, resource_id: resourceId, visible }),
 
   // ---- visibility (Skill, by name) ----
-  skillVisibility: (name: string) => get<{ agents: string[] }>(`/visibility/skill/${name}`).then((r) => arr(r.agents)),
+  skillVisibility: (name: string) =>
+    get<{ agents: string[] }>(`/visibility/skill/${encodeURIComponent(name)}`).then((r) => arr(r.agents)),
   toggleSkillVisibility: (agentId: string, skillName: string, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/skill/toggle", { agent_id: agentId, skill_name: skillName, visible }),
 
@@ -1586,7 +1635,7 @@ export const api = {
           { signal },
         ),
   interceptTask: (taskId: string) =>
-    get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
+    get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${encodeURIComponent(taskId)}`).then((r) => arr(r.items)),
   interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
     get<{ items: InterceptApprovalRow[]; total?: number }>(
       `/intercept/task/${encodeURIComponent(taskId)}?${interceptPageQuery(page, size, filter)}`,

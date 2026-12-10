@@ -21,7 +21,11 @@
   <label for="serverUrl">ARTEX URL</label>
   <input id="serverUrl" placeholder="http://localhost:8787" />
   <label for="token">Token</label>
-  <input id="token" type="password" placeholder="ARTEX JWT (localStorage artex_token)" />
+  <input id="token" type="password" placeholder="ARTEX session/PAT token (stored in session only)" />
+  <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;">
+    <input id="allowInsecure" type="checkbox" style="width:auto;" />
+    Allow plain HTTP off localhost (lab only)
+  </label>
 
   <button id="save">Save settings</button>
   <button id="start">Start capture</button>

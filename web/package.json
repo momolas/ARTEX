@@ -13,6 +13,7 @@
     "check:fix": "biome check --write",
     "prepare": "cd .. && husky web/.husky",
     "generate:presets": "ts-node -P tsconfig.scripts.json src/scripts/generate-theme-presets.ts",
+    "test": "npm run test:polling && npm run test:replay && npm run test:tamper-hooks && npm run test:upload && npm run test:traffic-stream && npm run test:i18n && npm run test:bash && npm run test:sse && npm run test:auth && npm run test:navigation && npm run test:chat-filter && npm run test:openai-compatible && npm run test:reducers && npm run test:scope-approval && npm run test:task-egress-view && npm run test:activity-merge && npm run test:chat-mentions && npm run test:format && npm run test:http-href && npm run test:markdown && npm run test:scroll-to-bottom",
     "test:polling": "node --import ./scripts/register-alias.mjs --test scripts/polling.test.mjs src/lib/target-gate-posture.test.mjs src/lib/mock/posture-integration.test.mjs",
     "test:replay": "node --test scripts/replay.test.mjs",
     "test:tamper-hooks": "node --test scripts/tamper-hooks.test.mjs",

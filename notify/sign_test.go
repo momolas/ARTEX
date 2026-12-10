@@ -83,11 +83,16 @@ func TestDingTalkNoSecretLeavesURLUntouched(t *testing.T) {
 }
 
 func TestValidateHTTPURL(t *testing.T) {
-	ok := []string{"https://example.com/hook", "http://10.0.0.1:8080/x?y=1"}
-	for _, s := range ok {
-		if err := validateHTTPURL(s); err != nil {
-			t.Errorf("%q should be accepted: %v", s, err)
-		}
+	t.Setenv(AllowInsecureHTTPEnv, "")
+	if err := validateHTTPURL("https://example.com/hook"); err != nil {
+		t.Errorf("%q should be accepted: %v", "https://example.com/hook", err)
+	}
+	if err := validateHTTPURL("http://10.0.0.1:8080/x?y=1"); err == nil {
+		t.Errorf("non-loopback http:// should be rejected without %s=1", AllowInsecureHTTPEnv)
+	}
+	t.Setenv(AllowInsecureHTTPEnv, "1")
+	if err := validateHTTPURL("http://10.0.0.1:8080/x?y=1"); err != nil {
+		t.Errorf("%q should be accepted with %s=1: %v", "http://10.0.0.1:8080/x?y=1", AllowInsecureHTTPEnv, err)
 	}
 	// file:// and the like must not be let through — http.Client's handling of
 	// them is beyond the expected scope.

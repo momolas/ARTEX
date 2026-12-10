@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var telegramTokenRe = regexp.MustCompile(`^[0-9]{5,}:[A-Za-z0-9_-]{20,}$`)
 
 // telegramTextLimit is the text field limit (in characters) of Telegram
 // sendMessage.
@@ -39,8 +42,12 @@ func (telegramChannel) SecretKeys() []string { return []string{"bot_token"} }
 func (telegramChannel) DestinationKeys() []string { return []string{"base_url"} }
 
 func (telegramChannel) Validate(cfg map[string]any) error {
-	if cfgString(cfg, "bot_token") == "" {
+	tok := cfgString(cfg, "bot_token")
+	if tok == "" {
 		return errors.New("missing Bot Token")
+	}
+	if !telegramTokenRe.MatchString(tok) {
+		return errors.New("invalid Bot Token format")
 	}
 	if cfgString(cfg, "chat_id") == "" {
 		return errors.New("missing Chat ID")

@@ -223,7 +223,7 @@ func TestTelegramEscapesHTMLInUntrustedContent(t *testing.T) {
 		Summary: "a & b < c",
 	}}}
 	if _, err := (telegramChannel{}).Send(context.Background(),
-		map[string]any{"bot_token": "tok", "chat_id": "1", "base_url": srv.URL}, m); err != nil {
+		map[string]any{"bot_token": "123456:ABCDEF_0123456789abcdefgh", "chat_id": "1", "base_url": srv.URL}, m); err != nil {
 		t.Fatalf("delivery failed: %v", err)
 	}
 	if strings.Contains(text, "<script>") {
@@ -240,14 +240,14 @@ func TestTelegramEscapesHTMLInUntrustedContent(t *testing.T) {
 func TestTelegramErrorClassification(t *testing.T) {
 	rateLimited := capturePost(t, `{"ok":false,"error_code":429,"description":"Too Many Requests"}`, nil)
 	_, err := (telegramChannel{}).Send(context.Background(),
-		map[string]any{"bot_token": "tok", "chat_id": "1", "base_url": rateLimited.URL}, singleMsg())
+		map[string]any{"bot_token": "123456:ABCDEF_0123456789abcdefgh", "chat_id": "1", "base_url": rateLimited.URL}, singleMsg())
 	if err == nil || IsPermanent(err) {
 		t.Fatalf("429 should be retryable, got %v", err)
 	}
 
 	forbidden := capturePost(t, `{"ok":false,"error_code":403,"description":"bot was blocked by the user"}`, nil)
 	_, err = (telegramChannel{}).Send(context.Background(),
-		map[string]any{"bot_token": "tok", "chat_id": "1", "base_url": forbidden.URL}, singleMsg())
+		map[string]any{"bot_token": "123456:ABCDEF_0123456789abcdefgh", "chat_id": "1", "base_url": forbidden.URL}, singleMsg())
 	if err == nil || !IsPermanent(err) {
 		t.Fatalf("403 is a configuration problem, should be permanent, got %v", err)
 	}
@@ -427,7 +427,8 @@ func TestChannelValidateReportsMissingFields(t *testing.T) {
 		{KindWeCom, map[string]any{}, "Webhook"},
 		{KindSlack, map[string]any{}, "Webhook"},
 		{KindTelegram, map[string]any{}, "Bot Token"},
-		{KindTelegram, map[string]any{"bot_token": "t"}, "Chat ID"},
+		{KindTelegram, map[string]any{"bot_token": "123456:ABCDEF_0123456789abcdefgh"}, "Chat ID"},
+		{KindTelegram, map[string]any{"bot_token": "../admin/secret", "chat_id": "1"}, "invalid Bot Token format"},
 		{KindEmail, map[string]any{}, "SMTP"},
 		{KindEmail, map[string]any{"host": "h"}, "port"},
 		{KindEmail, map[string]any{"host": "h", "port": 587, "from": "f"}, "recipient"},

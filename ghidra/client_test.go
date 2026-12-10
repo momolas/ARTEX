@@ -15,6 +15,7 @@ func TestClient_Configured(t *testing.T) {
 	if New("", "").Configured() {
 		t.Fatal("empty base URL must be unconfigured")
 	}
+	t.Setenv(AllowInsecureHTTPEnv, "1")
 	if !New("http://ghidra:9090/", "").Configured() {
 		t.Fatal("base URL must enable the client")
 	}
@@ -114,6 +115,7 @@ func TestClient_UploadNormalizesDeduplicatedResponse(t *testing.T) {
 }
 
 func TestClient_UploadRejectsEmptyFilename(t *testing.T) {
+	t.Setenv(AllowInsecureHTTPEnv, "1")
 	if _, err := New("http://ghidra:9090", "").Upload(context.Background(), "  ", strings.NewReader("x")); err == nil {
 		t.Fatal("empty filename accepted")
 	}
@@ -180,6 +182,7 @@ func TestClient_ResponseSizeIsCapped(t *testing.T) {
 }
 
 func TestClient_ValidIDRejectsPathShaping(t *testing.T) {
+	t.Setenv(AllowInsecureHTTPEnv, "1")
 	c := New("http://ghidra:9090", "")
 	for _, id := range []string{"", "  ", "../etc/passwd", "a/b", "job?x=1", strings.Repeat("a", 129)} {
 		if _, err := c.Job(context.Background(), id); err == nil {
@@ -189,6 +192,7 @@ func TestClient_ValidIDRejectsPathShaping(t *testing.T) {
 }
 
 func TestClient_DecompileRequiresAddr(t *testing.T) {
+	t.Setenv(AllowInsecureHTTPEnv, "1")
 	if _, err := New("http://ghidra:9090", "").Decompile(context.Background(), "job-1", " "); err == nil {
 		t.Fatal("empty addr accepted")
 	}
@@ -283,6 +287,7 @@ func TestClient_UploadEnforcesClientSizeCap(t *testing.T) {
 }
 
 func TestClient_ValidAddrRejectsTraversal(t *testing.T) {
+	t.Setenv(AllowInsecureHTTPEnv, "1")
 	c := New("http://ghidra:9090", "")
 	for _, bad := range []string{"", " ", "..", "../strings", "0x401000/../../health", "0x401000?x=1", "0x401000#frag", strings.Repeat("a", 65)} {
 		if _, err := c.Decompile(context.Background(), "job-1", bad); err == nil {
@@ -291,5 +296,43 @@ func TestClient_ValidAddrRejectsTraversal(t *testing.T) {
 		if _, err := c.Xrefs(context.Background(), "job-1", bad); err == nil {
 			t.Errorf("Xrefs accepted bad addr %q", bad)
 		}
+	}
+}
+
+func TestClient_RequiresHTTPSOffLoopbackByDefault(t *testing.T) {
+	t.Setenv(AllowInsecureHTTPEnv, "")
+	if _, err := New("http://ghidra:9090", "").Health(context.Background()); err == nil || !strings.Contains(err.Error(), "https://") {
+		t.Fatalf("expected non-loopback http:// refusal, got %v", err)
+	}
+	if err := New("https://ghidra:9090", "").baseErr; err != nil {
+		t.Fatalf("https:// should be accepted: %v", err)
+	}
+	if err := New("http://127.0.0.1:9090", "").baseErr; err != nil {
+		t.Fatalf("loopback http:// should be accepted: %v", err)
+	}
+}
+
+func TestClient_UploadSanitizesFilename(t *testing.T) {
+	var seenDisp string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+			return
+		}
+		_, hdr, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("form file: %v", err)
+			return
+		}
+		seenDisp = hdr.Filename
+		_, _ = io.WriteString(w, `{"job_id":"j1"}`)
+	}))
+	defer srv.Close()
+
+	if _, err := New(srv.URL, "").Upload(context.Background(), "../../etc/sample.bin", strings.NewReader("ELF")); err != nil {
+		t.Fatal(err)
+	}
+	if seenDisp != "sample.bin" {
+		t.Fatalf("uploaded filename = %q, want sample.bin", seenDisp)
 	}
 }

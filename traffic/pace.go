@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	"strings"
 	"time"
 
@@ -27,8 +29,77 @@ const paceWaitMax = 30 * time.Second
 // profile before it goes upstream. Unmarked connections are not paced here.
 // A plain-HTTP request for another host than the client connection's upstream
 // connection is sent on a connection of its own (otherUpstream).
+func isAllowedProxyClient(addr net.Addr) bool {
+	if isLoopbackRemote(addr) {
+		return true
+	}
+	v := strings.TrimSpace(os.Getenv("ARTEX_PROXY_ALLOW_REMOTE"))
+	if v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	rawCIDRs := strings.TrimSpace(os.Getenv("ARTEX_PROXY_ALLOW_CIDRS"))
+	if rawCIDRs == "" {
+		return false
+	}
+	ip, ok := remoteIPAddr(addr)
+	if !ok {
+		return false
+	}
+	for _, part := range strings.Split(rawCIDRs, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if pfx, err := netip.ParsePrefix(part); err == nil && pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteIPAddr(addr net.Addr) (netip.Addr, bool) {
+	if addr == nil {
+		return netip.Addr{}, false
+	}
+	var rawIP net.IP
+	if tcpa, ok := addr.(*net.TCPAddr); ok {
+		rawIP = tcpa.IP
+	} else {
+		h, _, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			h = addr.String()
+		}
+		rawIP = net.ParseIP(strings.Trim(h, "[]"))
+	}
+	if rawIP == nil {
+		return netip.Addr{}, false
+	}
+	parsed, ok := netip.AddrFromSlice(rawIP)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	return parsed.Unmap(), true
+}
+
+func (s *sink) ClientConnected(c *mproxy.ClientConn) {
+	if c == nil || c.Conn == nil {
+		return
+	}
+	if !isAllowedProxyClient(c.Conn.RemoteAddr()) {
+		slog.Warn("[traffic] refused non-allowed HTTP proxy client", "remote", c.Conn.RemoteAddr().String())
+		_ = c.Conn.Close()
+	}
+}
+
 func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
+		return
+	}
+	if f.ConnContext.ClientConn.Conn != nil && !isAllowedProxyClient(f.ConnContext.ClientConn.Conn.RemoteAddr()) {
+		f.Response = &mproxy.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       []byte("proxy access denied"),
+		}
 		return
 	}
 	id := f.ConnContext.ClientConn.Id

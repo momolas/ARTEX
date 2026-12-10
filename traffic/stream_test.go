@@ -633,3 +633,21 @@ func TestLibMutexFound(t *testing.T) {
 		t.Fatal("lockLib reported a lock on a type without mu")
 	}
 }
+
+func TestStreamSlicesDropConsumedReferences(t *testing.T) {
+	ws := &mproxy.WebSocketData{}
+	for i := range 260 {
+		ws.Messages = append(ws.Messages, &mproxy.WebSocketMessage{
+			Type:    wsText,
+			Content: []byte(fmt.Sprintf("msg-%d", i)),
+		})
+	}
+	st := &streamState{kind: "websocket"}
+	rows := wsMessagesSince(ws, st)
+	if len(rows) != 260 {
+		t.Fatalf("got %d rows, want 260", len(rows))
+	}
+	if len(ws.Messages) != 0 || st.consumed != 0 {
+		t.Fatalf("expected ws.Messages compacted after 256+ messages, got len=%d consumed=%d", len(ws.Messages), st.consumed)
+	}
+}

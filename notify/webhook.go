@@ -89,6 +89,23 @@ type webhookItem struct {
 	StatusLabel string
 }
 
+const (
+	maxWebhookTemplateBytes = 64 << 10
+	maxWebhookBodyBytes     = 256 << 10
+)
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len()+len(p) > l.max {
+		return 0, fmt.Errorf("rendered body exceeds maximum size of %d bytes", l.max)
+	}
+	return l.buf.Write(p)
+}
+
 func (webhookChannel) Validate(cfg map[string]any) error {
 	raw := cfgString(cfg, "url")
 	if raw == "" {
@@ -101,6 +118,9 @@ func (webhookChannel) Validate(cfg map[string]any) error {
 		return fmt.Errorf("unsupported method %s (allowed: GET/POST/PUT/PATCH)", m)
 	}
 	if tpl := cfgString(cfg, "body_template"); tpl != "" {
+		if len(tpl) > maxWebhookTemplateBytes {
+			return fmt.Errorf("body_template exceeds maximum length of %d bytes", maxWebhookTemplateBytes)
+		}
 		if _, err := parseWebhookTemplate(tpl); err != nil {
 			return fmt.Errorf("body template syntax error: %w", err)
 		}
@@ -159,15 +179,18 @@ func renderWebhookBody(tpl string, m Message) (string, error) {
 	if strings.TrimSpace(tpl) == "" {
 		tpl = webhookDefaultTemplate
 	}
+	if len(tpl) > maxWebhookTemplateBytes {
+		return "", fmt.Errorf("body_template exceeds maximum length of %d bytes", maxWebhookTemplateBytes)
+	}
 	t, err := parseWebhookTemplate(tpl)
 	if err != nil {
 		return "", fmt.Errorf("body template syntax error: %w", err)
 	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, newWebhookTemplateData(m)); err != nil {
+	lb := limitedBuffer{max: maxWebhookBodyBytes}
+	if err := t.Execute(&lb, newWebhookTemplateData(m)); err != nil {
 		return "", fmt.Errorf("failed to render body template: %w", err)
 	}
-	return buf.String(), nil
+	return lb.buf.String(), nil
 }
 
 // parseWebhookTemplate parses the template.
