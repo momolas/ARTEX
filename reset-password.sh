@@ -245,10 +245,32 @@ else
     detect_compose || die "--exec compose was specified, but neither 'docker compose' nor standalone 'docker-compose' v2 was detected"
   fi
 
-  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex)
+  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex).
+  # Parse KEY=VALUE lines safely instead of sourcing .env as shell code.
   if [[ -f .env ]]; then
-    # shellcheck disable=SC1091
-    set -a; . ./.env; set +a
+    local _line _k _v
+    while IFS= read -r _line || [[ -n "$_line" ]]; do
+      _line="${_line%$'\r'}"
+      case "$_line" in
+        ''|'#'*) continue ;;
+        export\ *) _line="${_line#export }" ;;
+      esac
+      [[ "$_line" == *=* ]] || continue
+      _k="${_line%%=*}"
+      _v="${_line#*=}"
+      _k="${_k#"${_k%%[![:space:]]*}"}"
+      _k="${_k%"${_k##*[![:space:]]}"}"
+      [[ "$_k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+      case "$_v" in
+        \"*\") _v="${_v#\"}"; _v="${_v%\"}" ;;
+        \'*\') _v="${_v#\'}"; _v="${_v%\'}" ;;
+      esac
+      case "$_k" in
+        POSTGRES_USER|POSTGRES_DB|POSTGRES_PASSWORD)
+          [[ -z "${!_k+x}" ]] && export "$_k=$_v"
+          ;;
+      esac
+    done < .env
   fi
   DUSER="${USER:-${POSTGRES_USER:-artex}}"
   DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"

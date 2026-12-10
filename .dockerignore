@@ -8,9 +8,16 @@ server/webui/dist
 keys
 backups
 .env
+.env.*
 config.json
 jwt.key
+*.key
+*.pem
 *.db
+*.log
+tmp/
+dist/
+.DS_Store
 transcripts
 bench/kv
 bench/debug

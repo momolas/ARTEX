@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -95,12 +97,53 @@ func buildBackend() (sandbox.Backend, error) {
 	}
 }
 
+func runHealthcheck(addr, token string) error {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = sandbox.DefaultRunnerAddr
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	} else if host, port, err := net.SplitHostPort(addr); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+		addr = net.JoinHostPort("127.0.0.1", port)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(token) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func main() {
+	healthcheck := flag.Bool("healthcheck", false, "query /v1/health on the local runner and exit 0 when healthy")
+	flag.Parse()
+
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
+	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
+	if *healthcheck {
+		if err := runHealthcheck(addr, token); err != nil {
+			log.Fatalf("[runner] healthcheck failed: %v", err)
+		}
+		return
+	}
 	if token == "" {
 		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
 	}
-	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
 	backend, err := buildBackend()
 	if err != nil {
 		log.Fatalf("[runner] %v", err)

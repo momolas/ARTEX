@@ -21,6 +21,8 @@ services:
     # In host mode no ports mapping is needed; the container binds host ports directly: 8787 (UI/API), 8788 (proxy),
     # and the internal PostgreSQL 5432 — make sure these three host ports are free (stop any local services occupying them before testing).
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
     restart: "no"
 
 volumes:

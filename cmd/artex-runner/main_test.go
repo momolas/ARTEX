@@ -2,7 +2,10 @@ package main
 
 import (
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +80,24 @@ func TestParseDNSList(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunHealthcheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/health" || r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	if err := runHealthcheck(addr, "tok-123"); err != nil {
+		t.Fatalf("runHealthcheck valid token failed: %v", err)
+	}
+	if err := runHealthcheck(addr, "wrong"); err == nil {
+		t.Fatal("expected runHealthcheck to fail on 401")
 	}
 }

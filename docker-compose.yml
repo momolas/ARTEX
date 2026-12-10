@@ -20,6 +20,11 @@ services:
       # pgdata volume); the image keeps trust for connections from inside this
       # container only, which no agent process reaches.
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    networks:
+      - db-net
+    security_opt:
+      - "no-new-privileges:true"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -53,6 +58,7 @@ services:
         condition: service_healthy
     networks:
       - default
+      - db-net
       - runner-net
     environment:
       # Parts, not a pasted URL. PostgresDSN percent-encodes the password, so a
@@ -93,6 +99,8 @@ services:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      ARTEX_DNS_RESOLVERS: ${ARTEX_DNS_RESOLVERS:-}
+      ARTEX_PROXY_ALLOW_CIDRS: ${ARTEX_PROXY_ALLOW_CIDRS:-}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -114,6 +122,15 @@ services:
       context: .
       dockerfile: Dockerfile.runner
     image: artex-runner:local
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    pids_limit: 128
+    mem_limit: 512m
     networks:
       - runner-net
     volumes:
@@ -136,7 +153,7 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      test: ["CMD", "/usr/local/bin/artex-runner", "-healthcheck"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -158,6 +175,8 @@ services:
     profiles: ["build-only"]
 
 networks:
+  db-net:
+    internal: true
   runner-net:
     internal: true
   egress-net:

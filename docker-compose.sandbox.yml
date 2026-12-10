@@ -31,6 +31,15 @@ services:
       context: .
       dockerfile: Dockerfile.runner
     image: artex-runner:local
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    pids_limit: 128
+    mem_limit: 512m
     networks:
       - runner-net
     volumes:
@@ -53,7 +62,7 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      test: ["CMD", "/usr/local/bin/artex-runner", "-healthcheck"]
       interval: 5s
       timeout: 3s
       retries: 10

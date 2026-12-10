@@ -18,9 +18,17 @@ services:
       context: ./egress-guard
     image: artex-egress-guard:local
     network_mode: host
+    cap_drop:
+      - ALL
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /run:rw,noexec,nosuid,size=16m
+      - /tmp:rw,noexec,nosuid,size=32m
     environment:
       # enforce (default when scope-domains.txt or scope-cidrs.txt has entries) |
       # monitor (log only, default when scope lists are empty) | off (DNS only).
