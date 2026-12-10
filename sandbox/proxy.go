@@ -59,6 +59,10 @@ func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 }
 
 func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+	if r.URL != nil && r.URL.Host != "" && r.Host != "" && !strings.EqualFold(r.Host, r.URL.Host) {
+		http.Error(w, "mismatched CONNECT authority", http.StatusBadRequest)
+		return
+	}
 	host, port, err := splitHostPortDefault(r.Host, 443)
 	if err != nil {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
@@ -110,8 +114,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Del("Proxy-Authorization")
+	stripHopByHopHeaders(outReq.Header)
 
 	tr := &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
@@ -126,6 +129,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	stripHopByHopHeaders(resp.Header)
 	for k, vals := range resp.Header {
 		for _, v := range vals {
 			w.Header().Add(k, v)
@@ -134,6 +138,32 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
 	p.Policy.logDecision(host, port, addr.String(), "http", "allow", n)
+}
+
+var hopByHopHeaders = []string{
+	"Connection",
+	"Proxy-Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Te",
+	"Trailer",
+	"Trailers",
+	"Transfer-Encoding",
+	"Upgrade",
+}
+
+func stripHopByHopHeaders(h http.Header) {
+	for _, connVal := range h.Values("Connection") {
+		for _, name := range strings.Split(connVal, ",") {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				h.Del(trimmed)
+			}
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		h.Del(name)
+	}
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.

@@ -181,11 +181,14 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 // can manage goals and constraints on existing tasks via the same tool keys
 // without colliding with per-task MainAgent/Goals instances.
 func (s *Server) buildDomainReg() map[string]actool.CoreTool {
-	reg := buildDomainReg(s.m.Assets())
+	reg := buildDomainReg(s.m.Assets(), s.m.dir)
 	if reg == nil {
 		reg = make(map[string]actool.CoreTool)
 	}
 	ts := agent.NewToolSet(nil, "")
+	if s.m.dir != "" {
+		ts.SetWorkBase(s.m.dir)
+	}
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)

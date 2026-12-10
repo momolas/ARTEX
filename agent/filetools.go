@@ -198,6 +198,8 @@ func (w *workRoot) refuse(p string) actool.Result {
 	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
 }
 
+const maxFileToolReadBytes = 16 << 20
+
 // readFile reads a regular file inside the root. A file with more than one hard
 // link is refused: a link made in the working directory to a file outside it would
 // otherwise be read with the server's rights.
@@ -207,7 +209,7 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
 	}
-	f, err := w.Open(rel)
+	f, err := openReadNoBlock(w.Root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +217,14 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	if err := checkOpened(f); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	b, err := io.ReadAll(io.LimitReader(f, maxFileToolReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxFileToolReadBytes {
+		return nil, fmt.Errorf("file exceeds %d bytes", maxFileToolReadBytes)
+	}
+	return b, nil
 }
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run

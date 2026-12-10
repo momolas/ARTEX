@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -20,12 +21,40 @@ import (
 // most one capped line in memory.
 const bbotMaxLineBytes = 64 << 10
 
+// bbotMaxFileBytes caps total bytes read from a single bbot JSONL file.
+const bbotMaxFileBytes = 128 << 20
+
+type limitErrReader struct {
+	r   io.Reader
+	rem int64
+}
+
+func (l *limitErrReader) Read(p []byte) (int, error) {
+	if l.rem <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("bbot output exceeds %d bytes", bbotMaxFileBytes)
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.rem {
+		p = p[:l.rem]
+	}
+	n, err := l.r.Read(p)
+	l.rem -= int64(n)
+	return n, err
+}
+
 // readBbotJSONL reads bbot JSONL from r one line at a time and parses each line
 // through parseBbotJSONL. It returns the merged result and the number of lines
 // skipped for exceeding bbotMaxLineBytes.
 func readBbotJSONL(r io.Reader) (bbotIngest, int, error) {
 	var out bbotIngest
-	oversized, err := readJSONLines(r, func(line []byte) {
+	oversized, err := readJSONLines(&limitErrReader{r: r, rem: bbotMaxFileBytes}, func(line []byte) {
 		res, _ := parseBbotJSONL(bytes.NewReader(line)) // a bytes.Reader never fails
 		out.InScope = append(out.InScope, res.InScope...)
 		out.Intel = append(out.Intel, res.Intel...)
@@ -78,14 +107,28 @@ func openBbotOutputIn(base, dir, p string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s is %w %s", p, err, w.dir)
 	}
-	// Lstat: a symlink is refused even when it stays inside the working directory,
-	// and a FIFO is not opened (that would block).
-	if fi, err := w.Lstat(rel); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errNotRegular
+	// Refuse any symlink along the path (including internal symlinks) and avoid
+	// blocking on a FIFO.
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	cur := ""
+	for i, part := range parts {
+		if i == 0 {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		fi, err := w.Lstat(cur)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("symlinks are not allowed")
+		}
+		if i == len(parts)-1 && !fi.Mode().IsRegular() {
+			return nil, errNotRegular
+		}
 	}
-	f, err := w.Open(rel)
+	f, err := openReadNoBlock(w.Root, rel)
 	if err != nil {
 		return nil, err
 	}

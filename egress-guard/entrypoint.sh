@@ -142,6 +142,16 @@ apply_rules() {
 
   $IPT -N ARTEX-EGRESS
   $IPT -A ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  # Hard-deny loopback, unspecified, and cloud IMDS even if an allowlisted domain
+  # attempts DNS rebinding into artex_allow.
+  for hard_deny in 169.254.0.0/16 127.0.0.0/8 168.63.129.16/32 100.100.100.200/32 0.0.0.0/8; do
+    if [ "$MODE" = enforce ]; then
+      $IPT -A ARTEX-EGRESS -d "$hard_deny" -p tcp -j REJECT --reject-with tcp-reset
+      $IPT -A ARTEX-EGRESS -d "$hard_deny" -j REJECT --reject-with icmp-port-unreachable
+    else
+      $IPT -A ARTEX-EGRESS -d "$hard_deny" -m limit --limit 30/min --limit-burst 60 -j LOG --log-prefix "ARTEX-EGRESS-HARDDENY " --log-level 4
+    fi
+  done
   $IPT -A ARTEX-EGRESS -m set --match-set artex_allow dst -j RETURN
   $IPT -A ARTEX-EGRESS -m set --match-set artex_scope dst -j RETURN
   $IPT -A ARTEX-EGRESS -m limit --limit 30/min --limit-burst 60 -j LOG --log-prefix "ARTEX-EGRESS-$MODE " --log-level 4
@@ -180,6 +190,15 @@ write_dnsmasq_conf() {
     echo "bind-dynamic"
     echo "except-interface=lo"
     echo "no-hosts"
+    echo "stop-dns-rebind"
+    echo "rebind-localhost-ok=no"
+    if [ -n "${EGRESS_REBIND_OK_DOMAINS:-}" ]; then
+      IFS=',' read -ra reb <<< "$EGRESS_REBIND_OK_DOMAINS"
+      for rd in "${reb[@]}"; do
+        rd=$(printf '%s' "$rd" | tr -d '[:space:]')
+        [ -n "$rd" ] && echo "rebind-domain-ok=/$rd/"
+      done
+    fi
     echo "cache-size=10000"
     echo "log-queries=extra"
     echo "log-facility=$LOGDIR/dnsmasq.log"

@@ -267,10 +267,13 @@ func TestPlannerBudgetHooksAndTurnCap(t *testing.T) {
 	spend(lWrap, 80_000)
 	wm2 := lWrap.StartPlannerRound(true)
 	h := wrapPlannerBudgetHooks(nil, BudgetRound{WrapUp: true, Meter: wm2})
-	for _, blocked := range []string{"add_intent", "set_goals", "Bash", "WebFetch"} {
+	for _, blocked := range []string{"add_intent", "set_goals", "Bash", "WebFetch", "shell_send", "ExecuteExtraTool", "Monitor", "network_access", "kill_work", "steer_work"} {
 		if ok, msg, _ := h.PreToolUse(context.Background(), blocked, nil); !ok || msg != PlannerBudgetWrapup {
 			t.Fatalf("wrap-up PreToolUse(%q) = (%v, %q), want blocked with PlannerBudgetWrapup", blocked, ok, msg)
 		}
+	}
+	if m := WrapupMargin(NewBudget(10_000, 2)); m.Tokens >= 10_000 || m.Tokens < 1 || m.Turns != 1 {
+		t.Fatalf("small budget WrapupMargin = %+v, want proportional margin < capacity", m)
 	}
 	for _, allowed := range []string{"node_detail", "prove_goal", "report_finding"} {
 		if ok, _, _ := h.PreToolUse(context.Background(), allowed, nil); ok {

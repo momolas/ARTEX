@@ -100,8 +100,13 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	var req ExecRequest
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: trailing data")
 		return
 	}
 	if err := ValidateExecRequest(&req); err != nil {

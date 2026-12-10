@@ -202,15 +202,19 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 	if ts == nil {
 		return false
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
-	if err != nil {
-		return false
-	}
 	var complete []storedDiscoveryCoverage
-	for _, n := range nodes {
-		if sc, ok := decodeDiscoveryCoverageNode(n); ok && len(sc.art.MissingChecks()) == 0 {
-			complete = append(complete, sc)
+	for before, more := int64(0), true; more; {
+		nodes, hasMore, err := ts.ListByKindPage(db.KindFact, before, 500)
+		if err != nil {
+			return false
 		}
+		for _, n := range nodes {
+			if sc, ok := decodeDiscoveryCoverageNode(n); ok && len(sc.art.MissingChecks()) == 0 {
+				complete = append(complete, sc)
+			}
+			before = n.ID
+		}
+		more = hasMore && len(nodes) > 0
 	}
 	if len(complete) == 0 {
 		return false

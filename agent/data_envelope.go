@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"sort"
 	"strings"
 )
 
@@ -78,7 +79,46 @@ func FrameTriggerData(content string) string {
 
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
-var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations"}
+var overviewDerivedFields = []string{
+	"recent_facts",
+	"finding_list",
+	"cold_digests",
+	"related_tasks",
+	"planning_continuations",
+	"capabilities_held",
+	"capabilities_required",
+	"capabilities_closed",
+	"gate_constants",
+	"open_hypotheses",
+	"closed_hypotheses",
+}
+
+// overviewPlainFields is the explicit allowlist of structural/numeric
+// graph_overview keys permitted outside the data envelope. Any other key
+// defaults to framed derived output so newly added text fields are framed.
+var overviewPlainFields = map[string]bool{
+	"frontier_ready":               true,
+	"open_intents":                 true,
+	"running_intents":              true,
+	"paused_intents":               true,
+	"paused_intents_error":         true,
+	"paused_intents_total":         true,
+	"paused_work_instruction":      true,
+	"recent_done_intents":          true,
+	"done_intents_total":           true,
+	"frontier_open":                true,
+	"findings_total":               true,
+	"facts":                        true,
+	"cold_digests_more":            true,
+	"coverage":                     true,
+	"mutation_leases":              true,
+	"goals_count_error":            true,
+	"goals_total":                  true,
+	"open_goals_total":             true,
+	"goals_order":                  true,
+	"planning_continuations_error": true,
+	"task_credentials_note":        true,
+}
 
 // intentSummaryKeys are the graph_overview intent lists whose summary is written
 // by a planner: the structured fields stay in the plain JSON, every summary goes
@@ -150,7 +190,11 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				rest[k] = own
 			}
 		default:
-			rest[k] = v
+			if overviewPlainFields[k] {
+				rest[k] = v
+			} else {
+				derived[k] = v
+			}
 		}
 	}
 	for _, k := range overviewDerivedFields {
@@ -227,6 +271,18 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		derived["agent_credentials"] = agentCreds
 		fields = append(fields, "agent_credentials")
 	}
+	seenField := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		seenField[f] = true
+	}
+	var extraFields []string
+	for k := range derived {
+		if !seenField[k] {
+			extraFields = append(extraFields, k)
+		}
+	}
+	sort.Strings(extraFields)
+	fields = append(fields, extraFields...)
 	for _, k := range fields {
 		v, ok := derived[k]
 		if !ok {

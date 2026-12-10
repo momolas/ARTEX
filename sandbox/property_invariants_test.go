@@ -62,15 +62,19 @@ func TestPropertyDefaultDeniedAddrEquivalence(t *testing.T) {
 // (including NAT64 forms of loopback/private/IMDS) MUST be denied by both
 // ResolveAndCheck and CheckURL.
 func TestPropertyNeverListDominatesWideScope(t *testing.T) {
-	pol, err := NewEgressPolicy("1", []string{"example.com"}, []string{"0.0.0.0/0", "::/0"}, nil)
+	pol, err := NewEgressPolicy("1", []string{"example.com"}, []string{"0.0.0.0/0", "::/0", "127.0.0.0/8"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol.Never = mustParsePrefixes([]string{
-		"127.0.0.0/8", "10.0.0.0/8", "169.254.0.0/16",
-		"64:ff9b::7f00:0/104", "64:ff9b::a00:0/104", "64:ff9b::a9fe:0/112",
-		"64:ff9b:1::/48",
-	})
+	// Verify NewEgressPolicy denies broad loopback, IMDS, and NAT64 forms by default before adding extra ranges.
+	for _, defaultForbidden := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe"} {
+		if _, err := pol.ResolveAndCheck(context.Background(), defaultForbidden); err == nil {
+			t.Fatalf("default Never/loopback guard missing for %s under wide scope", defaultForbidden)
+		}
+	}
+	pol.Never = append(pol.Never, mustParsePrefixes([]string{
+		"127.0.0.0/8", "10.0.0.0/8", "64:ff9b::a00:0/104", "64:ff9b:1::/48",
+	})...)
 	forbidden := []string{
 		"127.0.0.1", "::ffff:127.0.0.1", "10.0.0.1", "169.254.169.254",
 		"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1",

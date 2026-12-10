@@ -69,7 +69,7 @@ func openScanOutputFromWorkRoot(w *workRoot, path string) (*os.File, error) {
 			return nil, errNotRegular
 		}
 	}
-	f, err := w.Open(rel)
+	f, err := openReadNoBlock(w.Root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func openScanOutput(root, path string) (*os.File, error) {
 
 func openScanOutputInBase(base, dir, path string) (f *os.File, err error) {
 	if strings.TrimSpace(base) == "" {
-		return openScanOutput(dir, path)
+		return nil, errors.New("no data directory for this run")
 	}
 	// The open runs as the executor when the privilege drop is active
 	// (filetools_identity.go); the descriptor is then read by the server.

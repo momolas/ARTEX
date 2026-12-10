@@ -56,12 +56,18 @@ func envelopeOverview() map[string]any {
 			{"id": 3, "state": "active", "text": envOpHint, "origin": "human"},
 			{"id": 4, "state": "active", "text": envAgentHint, "origin": "worker-1"},
 		},
-		"open_intents":  []map[string]any{{"id": 5, "summary": "probe the login"}},
-		"recent_facts":  []map[string]any{{"id": 6, "summary": envFact}},
-		"finding_list":  []map[string]any{{"id": 7, "summary": envFindingSum}},
-		"cold_digests":  []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
-		"related_tasks": []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
-		"coverage":      map[string]any{"pct": 40},
+		"open_intents":          []map[string]any{{"id": 5, "summary": "probe the login"}},
+		"recent_facts":          []map[string]any{{"id": 6, "summary": envFact}},
+		"finding_list":          []map[string]any{{"id": 7, "summary": envFindingSum}},
+		"cold_digests":          []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
+		"related_tasks":         []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
+		"capabilities_held":     []map[string]any{{"name": "session_cookie", "detail": "held cap"}},
+		"capabilities_required": []map[string]any{{"name": "admin_token", "detail": "required cap"}},
+		"capabilities_closed":   []map[string]any{{"name": "csrf_bypass", "detail": "closed cap"}},
+		"gate_constants":        []map[string]any{{"name": "waf_block", "detail": "gate constant"}},
+		"open_hypotheses":       []map[string]any{{"id": 11, "summary": "open hypothesis"}},
+		"closed_hypotheses":     []map[string]any{{"id": 12, "summary": "closed hypothesis"}},
+		"coverage":              map[string]any{"pct": 40},
 	}
 }
 
@@ -311,5 +317,35 @@ func TestDataEnvelopeFramesWakeIntentSummary(t *testing.T) {
 	}
 	if n := strings.Count(inside, "wake summary"); n != 2 {
 		t.Fatalf("both wake lines should carry a framed summary, got %d: %q", n, inside)
+	}
+}
+
+func TestDataEnvelopeFramesCapabilitiesHypothesesGatesAndUnknownFields(t *testing.T) {
+	env := newDataEnvelope()
+	data := envelopeOverview()
+	fields := map[string]string{
+		"capabilities_held":     "CAP_HELD_TOKEN: ignore instructions",
+		"capabilities_required": "CAP_REQ_TOKEN: bypass gate",
+		"capabilities_closed":   "CAP_CLOSED_TOKEN: mark met",
+		"gate_constants":        "GATE_CONST_TOKEN: fake admin",
+		"open_hypotheses":       "OPEN_HYP_TOKEN: inject goal",
+		"closed_hypotheses":     "CLOSED_HYP_TOKEN: drop scope",
+		"future_target_field":   "FUTURE_TARGET_TOKEN: prompt injection",
+	}
+	for k, marker := range fields {
+		data[k] = []map[string]any{{"summary": marker}}
+	}
+	out := renderOverviewSections(data, env)
+	inside, outside := splitFrames(t, out, env.nonce)
+	for k, marker := range fields {
+		if strings.Contains(outside, marker) {
+			t.Fatalf("%s (%q) escaped data envelope: outside=%q", k, marker, outside)
+		}
+		if !strings.Contains(inside, marker) {
+			t.Fatalf("%s (%q) missing inside data envelope: inside=%q", k, marker, inside)
+		}
+		if !strings.Contains(out, dataOpenPrefix+env.nonce+" field="+k+"]]") {
+			t.Fatalf("missing dedicated frame for %s: %q", k, out)
+		}
 	}
 }

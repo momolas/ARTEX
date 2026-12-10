@@ -345,3 +345,30 @@ func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkRootReadFileCapsSize(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "run")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(work, "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxFileToolReadBytes + 10); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	w, err := openWorkRoot(base, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.readFile("big.bin"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("readFile on oversized sparse file = %v, want size-cap error", err)
+	}
+}

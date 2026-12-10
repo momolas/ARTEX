@@ -76,10 +76,15 @@ func left(capacity, spent int64) int64 {
 }
 
 // WrapupMargin is the reserve kept for the forced wrap-up (0 when unlimited).
+// When the total budget is at or below the default floor, the margin scales
+// proportionally so dispatch is not immediately blocked from turn zero.
 func WrapupMargin(task Budget) Budget {
 	m := func(capacity, floor int64) int64 {
 		if capacity == Unlimited {
 			return 0
+		}
+		if capacity <= floor {
+			return max(1, capacity*BudgetMarginPercent/100)
 		}
 		return max(capacity*BudgetMarginPercent/100, floor)
 	}
@@ -358,18 +363,20 @@ func BudgetWrapupBlocks(tool string) bool {
 }
 
 // PlannerWrapupBlocks reports whether a tool is forbidden during a forced budget
-// wrap-up planner round: no new intents, no goal/constraint mutations (which
-// could revive the task), no scope changes, and no active probing or editing.
+// wrap-up planner round: only read-only graph/trace inspection, asset/traffic
+// queries, goal judgment, and finding/fact write-back remain allowed.
 func PlannerWrapupBlocks(tool string) bool {
 	switch tool {
-	case "add_intent", "set_goals", "set_constraints",
-		"add_task_scope", "add_company_scope",
-		"Bash", "WebFetch", "web_search",
-		"Write", "Edit", "MultiEdit",
-		"shell_open", "shell_exec", "shell_write", "shell_read", "shell_close":
-		return true
-	default:
+	case "graph_overview", "node_detail", "list_findings", "list_facts", "list_goals",
+		"list_planning_continuations", "expand_digest", "list_untested_assets",
+		"get_worker_output", "get_worker_trace", "list_worker_traces", "search_worker_traces",
+		"lease_status", "Read", "LS", "Glob", "Grep",
+		"traffic_list", "traffic_get", "traffic_search", "traffic_stats",
+		"prove_goal", "goal_met", "report_finding", "update_finding_report",
+		"record_fact", "record_coverage", "insert_assets":
 		return false
+	default:
+		return true
 	}
 }
 

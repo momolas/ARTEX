@@ -178,6 +178,7 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	p := &EgressPolicy{
 		TaskID: taskID,
 		Logger: logger,
+		Never:  DefaultNeverPrefixes(),
 	}
 	if len(domains) > 0 {
 		p.Domains = make([]string, 0, len(domains))
@@ -329,6 +330,9 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	}
 	for _, pfx := range p.CIDRs {
 		if pfx.Contains(addr) {
+			if addr.IsLoopback() && pfx.Bits() != addr.BitLen() {
+				continue
+			}
 			return true
 		}
 	}

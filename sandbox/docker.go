@@ -300,6 +300,7 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 	}
 	var nets []struct {
 		Name, Driver string
+		Internal     bool
 		IPAM         struct {
 			Config []struct{ Subnet, Gateway string }
 		}
@@ -316,7 +317,9 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 	egress := false
 	for _, n := range nets {
 		for _, c := range n.IPAM.Config {
-			if (n.Name == b.cfg.EgressNet || n.Name == taskNet) && c.Subnet != "" {
+			isTaskOrControl := n.Name == b.cfg.EgressNet || n.Name == taskNet ||
+				(n.Driver == "bridge" && (n.Internal || (b.cfg.TaskNetPrefix != "" && strings.HasPrefix(n.Name, b.cfg.TaskNetPrefix)) || strings.Contains(n.Name, "runner")))
+			if isTaskOrControl && c.Subnet != "" {
 				p, err := netip.ParsePrefix(c.Subnet)
 				if err != nil {
 					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
@@ -548,12 +551,15 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	return info.ID, errReclaimName
 }
 
-func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostWorkspaceRoot) && b.cfg.HostWorkspaceRoot != b.cfg.WorkspaceRoot {
-		return b.cfg.HostWorkspaceRoot
+func (b *DockerBackend) resolveHostRoot(ctx context.Context, target *string, containerRoot string) string {
+	b.mu.Lock()
+	cur := *target
+	b.mu.Unlock()
+	if filepath.IsAbs(cur) && cur != containerRoot {
+		return cur
 	}
 	// When running inside Docker (artex-runner container), inspect our own container
-	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
+	// mounts via the Docker API to discover the exact host path backing containerRoot.
 	hostname, err := os.Hostname()
 	if err == nil && hostname != "" {
 		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
@@ -567,10 +573,12 @@ func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
 					} `json:"Mounts"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanWS := filepath.Clean(b.cfg.WorkspaceRoot)
+					cleanRoot := filepath.Clean(containerRoot)
 					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanWS && m.Source != "" {
-							b.cfg.HostWorkspaceRoot = m.Source
+						if filepath.Clean(m.Destination) == cleanRoot && m.Source != "" {
+							b.mu.Lock()
+							*target = m.Source
+							b.mu.Unlock()
 							return m.Source
 						}
 					}
@@ -578,44 +586,18 @@ func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
 			}
 		}
 	}
-	if abs, err := filepath.Abs(b.cfg.HostWorkspaceRoot); err == nil {
+	if abs, err := filepath.Abs(cur); err == nil {
 		return abs
 	}
-	return b.cfg.HostWorkspaceRoot
+	return cur
+}
+
+func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
+	return b.resolveHostRoot(ctx, &b.cfg.HostWorkspaceRoot, b.cfg.WorkspaceRoot)
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	if filepath.IsAbs(b.cfg.HostAuditRoot) && b.cfg.HostAuditRoot != b.cfg.AuditRoot {
-		return b.cfg.HostAuditRoot
-	}
-	hostname, err := os.Hostname()
-	if err == nil && hostname != "" {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var info struct {
-					Mounts []struct {
-						Source      string `json:"Source"`
-						Destination string `json:"Destination"`
-					} `json:"Mounts"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&info) == nil {
-					cleanAudit := filepath.Clean(b.cfg.AuditRoot)
-					for _, m := range info.Mounts {
-						if filepath.Clean(m.Destination) == cleanAudit && m.Source != "" {
-							b.cfg.HostAuditRoot = m.Source
-							return m.Source
-						}
-					}
-				}
-			}
-		}
-	}
-	if abs, err := filepath.Abs(b.cfg.HostAuditRoot); err == nil {
-		return abs
-	}
-	return b.cfg.HostAuditRoot
+	return b.resolveHostRoot(ctx, &b.cfg.HostAuditRoot, b.cfg.AuditRoot)
 }
 
 func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
@@ -743,6 +725,7 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
+				"MemorySwap":     int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
@@ -814,16 +797,17 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
+				"MemorySwap":     int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
 				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
-					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/tmp":                             "rw,noexec,nosuid,nodev,size=512m",
+					"/home/exec":                       fmt.Sprintf("rw,noexec,nosuid,nodev,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,nodev,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,nodev,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,nodev,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
@@ -1097,20 +1081,37 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	}
 	_, _ = io.Copy(io.Discard, sresp.Body)
 	sresp.Body.Close()
+	if sresp.StatusCode >= 300 {
+		return fmt.Errorf("kill exec start: HTTP %d", sresp.StatusCode)
+	}
 
-	insResp, err := b.dockerDo(context.Background(), http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	insCtx, insCancel := cleanupContext(ctx)
+	defer insCancel()
+	insResp, err := b.dockerDo(insCtx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}
 	defer insResp.Body.Close()
+	if insResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(insResp.Body, 4096))
+		return fmt.Errorf("kill exec inspect: HTTP %d: %s", insResp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 	var ins struct {
-		ExitCode int `json:"ExitCode"`
+		Running  *bool `json:"Running"`
+		ExitCode *int  `json:"ExitCode"`
 	}
 	if err := json.NewDecoder(insResp.Body).Decode(&ins); err != nil {
 		return err
 	}
-	if ins.ExitCode != 0 {
-		return fmt.Errorf("kill-uid exited %d", ins.ExitCode)
+	if ins.Running == nil || *ins.Running {
+		return errors.New("kill-uid exec did not finish")
+	}
+	if ins.ExitCode == nil || *ins.ExitCode != 0 {
+		code := -1
+		if ins.ExitCode != nil {
+			code = *ins.ExitCode
+		}
+		return fmt.Errorf("kill-uid exited %d", code)
 	}
 	return nil
 }

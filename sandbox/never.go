@@ -45,6 +45,21 @@ func withNAT64Never(never, extraDenied []netip.Prefix) (_, denied []netip.Prefix
 	return never, denied
 }
 
+// panelNeverCIDRs are the non-loopback hard-deny ranges enforced by default on
+// every EgressPolicy (including panel-side WebFetch). Container egress proxies
+// additionally receive full neverCIDRs (including 127.0.0.0/8 and ::1/128) via
+// ARTEX_NEVER_CIDRS; on the panel, ipInScopeCIDR also refuses loopback when
+// matched only by a non-host prefix (e.g. 0.0.0.0/0 or 127.0.0.0/8).
+var panelNeverCIDRs = []string{"0.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
+	"::/128", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+
+// DefaultNeverPrefixes returns the baseline hard-deny prefixes (link-local/IMDS,
+// unspecified, and NAT64 forms) that no task scope may open on the panel.
+func DefaultNeverPrefixes() []netip.Prefix {
+	never, _ := withNAT64Never(mustParsePrefixes(panelNeverCIDRs), nil)
+	return never
+}
+
 // joinPrefixes is the ARTEX_NEVER_CIDRS form of ps.
 func joinPrefixes(ps []netip.Prefix) string {
 	out := make([]string, len(ps))

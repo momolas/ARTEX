@@ -69,4 +69,21 @@ func TestSandboxWebFetchBlocksNonScopeIP(t *testing.T) {
 	if resOK.IsError || !strings.Contains(resOK.Flatten(), "LOCAL_CANARY_BODY") {
 		t.Fatalf("expected scoped WebFetch to succeed, got isError=%v text=%q", resOK.IsError, resOK.Flatten())
 	}
+
+	// Broad CIDR scopes must never open loopback or IMDS on the panel.
+	ctxWide := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:     "wf-wide",
+		ScopeCIDRs: []string{"0.0.0.0/0", "127.0.0.0/8", "::/0"},
+	})
+	wfWide := withWebFetch(ctxWide, nil, "", "")
+	for _, forbidden := range []string{"http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://[::1]/"} {
+		raw, _ := json.Marshal(map[string]any{"url": forbidden})
+		res, err := wfWide[len(wfWide)-1].Call(ctxWide, raw, &actool.ToolContext{})
+		if err != nil {
+			t.Fatalf("WebFetch(%s) err: %v", forbidden, err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+			t.Fatalf("wide scope opened %s: isError=%v text=%q", forbidden, res.IsError, res.Flatten())
+		}
+	}
 }

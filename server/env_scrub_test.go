@@ -121,3 +121,22 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 		t.Fatalf("a child process still sees the proxy or endpoint credentials:\n%s", out)
 	}
 }
+
+func TestScrubSecretEnvClearsRunnerAndGhidraSecrets(t *testing.T) {
+	for _, k := range secretEnv {
+		t.Setenv(k, os.Getenv(k))
+	}
+	t.Setenv("ARTEX_RUNNER_TOKEN", "synthetic-runner-token")
+	t.Setenv("ARTEX_GHIDRA_API_KEY", "synthetic-ghidra-key")
+
+	ScrubSecretEnv()
+
+	for _, k := range []string{"ARTEX_RUNNER_TOKEN", "ARTEX_GHIDRA_API_KEY"} {
+		if !isSecretName(k) {
+			t.Errorf("%s is missing from secretEnv", k)
+		}
+		if _, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s is still set after ScrubSecretEnv", k)
+		}
+	}
+}

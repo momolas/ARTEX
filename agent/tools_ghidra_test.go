@@ -99,6 +99,22 @@ func TestGhidraAnalyze_RequiresRunDirectory(t *testing.T) {
 	}
 }
 
+func TestGhidraAnalyze_RequiresWorkBase(t *testing.T) {
+	t.Setenv("ARTEX_GHIDRA_URL", "http://127.0.0.1:1")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.bin"), []byte("ELF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(nil, "") // intentionally no SetWorkBase
+	res, err := ts.ghidraAnalyze().Call(context.Background(), json.RawMessage(`{"path":"a.bin"}`), &actool.ToolContext{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "no data directory") {
+		t.Fatalf("upload without workBase was not refused: %s", res.Flatten())
+	}
+}
+
 func TestGhidraAnalyze_RefusesPathOutsideWorkingDir(t *testing.T) {
 	base := t.TempDir()
 	runDir := filepath.Join(base, "run")
