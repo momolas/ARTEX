@@ -1994,3 +1994,50 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ---- Auth / RBAC / API Tokens ----
+export interface AuthMeResponse {
+  id: number;
+  username: string;
+  name?: string;
+  display_name?: string;
+  email?: string | null;
+  role: "admin" | "operator" | "viewer" | string;
+  scope?: string;
+  company_ids?: number[];
+  unrestricted?: boolean;
+  auth_method?: string;
+}
+
+export interface APITokenItem {
+  id: number;
+  user_id: number;
+  name: string;
+  token_prefix: string;
+  scope: "read" | "write" | "admin";
+  company_ids?: number[] | null;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface CreateAPITokenResponse {
+  token: string;
+  api_token: APITokenItem;
+}
+
+export interface UserAccount {
+  id: number;
+  username: string;
+  display_name: string;
+  email?: string | null;
+  source: string;
+  role: "admin" | "operator" | "viewer";
+  is_break_glass: boolean;
+  disabled_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  last_login_at?: string | null;
+  company_ids: number[];
+}

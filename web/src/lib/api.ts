@@ -16,11 +16,13 @@ import type {
   Agent,
   AgentDetail,
   AgentTrigger,
+  APITokenItem,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
   Audit,
+  AuthMeResponse,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
@@ -34,6 +36,7 @@ import type {
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
+  CreateAPITokenResponse,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -125,6 +128,7 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  UserAccount,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -352,11 +356,37 @@ export const api = {
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
-  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
+  authMe: () => get<AuthMeResponse>("/auth/me"),
+  login: (username: string, password: string) =>
+    post<{ token?: string; csrf_token?: string; user?: AuthMeResponse }>("/auth/login", { username, password }),
   initPassword: (password: string, setupToken: string) =>
-    post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
+    post<{ token?: string; csrf_token?: string; user?: AuthMeResponse }>("/auth/init", {
+      password,
+      setup_token: setupToken,
+    }),
   changePassword: (oldPassword: string, newPassword: string) =>
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+  listTokens: () => get<{ tokens: APITokenItem[] }>("/auth/tokens").then((r) => arr(r.tokens)),
+  createToken: (input: { name: string; scope: string; company_ids?: number[]; expires_in_days?: number }) =>
+    post<CreateAPITokenResponse>("/auth/tokens", input),
+  revokeToken: (id: number) => del<{ ok: boolean }>(`/auth/tokens/${id}`),
+
+  // ---- users / RBAC ----
+  listUsers: () => get<{ users: UserAccount[] }>("/users").then((r) => arr(r.users)),
+  createUser: (input: {
+    username: string;
+    display_name?: string;
+    email?: string | null;
+    password: string;
+    role: string;
+    company_ids?: number[];
+  }) => post<UserAccount>("/users", input),
+  updateUser: (id: number, input: { display_name?: string; email?: string | null; role?: string }) =>
+    patch<UserAccount>(`/users/${id}`, input),
+  disableUser: (id: number) => post<{ ok: boolean }>(`/users/${id}/disable`),
+  enableUser: (id: number) => post<{ ok: boolean }>(`/users/${id}/enable`),
+  setUserCompanies: (id: number, companyIds: number[]) =>
+    put<{ company_ids: number[] }>(`/users/${id}/companies`, { company_ids: companyIds }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

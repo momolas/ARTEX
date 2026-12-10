@@ -88,6 +88,7 @@ type Server struct {
 	// sessions backs session tokens; nil uses m.pg (sessionStore). sessCache
 	// limits session row reads and last_seen_at writes.
 	sessions  sessionStore
+	rbac      rbacStore
 	sessCache sessionCache
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
@@ -823,342 +824,352 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth)
+	// Auth routes — exempt from initial auth gate unless authenticated in handler
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/auth/me", perm.Read, s.authMe)
+	s.handle(mux, "GET /api/auth/tokens", perm.Read, s.listAPITokens)
+	s.handle(mux, "POST /api/auth/tokens", perm.Read, s.createAPIToken)
+	s.handle(mux, "DELETE /api/auth/tokens/{id}", perm.Read, s.revokeAPIToken)
+
+	// User & RBAC management (admin only)
+	s.handle(mux, "GET /api/users", perm.Admin, s.listUsers)
+	s.handle(mux, "POST /api/users", perm.Admin, s.createUser)
+	s.handle(mux, "PATCH /api/users/{id}", perm.Admin, s.updateUser)
+	s.handle(mux, "POST /api/users/{id}/disable", perm.Admin, s.disableUser)
+	s.handle(mux, "POST /api/users/{id}/enable", perm.Admin, s.enableUser)
+	s.handle(mux, "PUT /api/users/{id}/companies", perm.Admin, s.setUserCompanies)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
-	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
-	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
-	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
-	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
+	s.handle(mux, "GET /api/stats", perm.Read, s.stats)
+	s.handle(mux, "GET /api/logs", perm.Admin, s.getLogs)
+	s.handle(mux, "GET /api/logs/history", perm.Admin, s.getLogsHistory)
+	s.handle(mux, "GET /api/logs/stream", perm.Admin, s.streamLogs)
 
-	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
-	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
-	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
-	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
-	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
-	s.handle(mux, "PATCH /api/task-categories/{id}", perm.Authenticated, s.pgRenameTaskCategory)
-	s.handle(mux, "DELETE /api/task-categories/{id}", perm.Authenticated, s.pgDeleteTaskCategory)
-	s.handle(mux, "POST /api/tasks/category/batch", perm.Authenticated, s.updateTasksCategoryBatch)
-	s.handle(mux, "GET /api/task-templates", perm.Authenticated, s.pgListTaskTemplates)
-	s.handle(mux, "POST /api/task-templates", perm.Authenticated, s.pgCreateTaskTemplate)
-	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Authenticated, s.pgUpdateTaskTemplate)
-	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
-	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
-	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
-	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
-	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
-	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
-	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.updateTaskMetadata)
-	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Authenticated, s.updateTaskCategory)
+	s.handle(mux, "GET /api/tasks", perm.Read, s.listTasks)
+	s.handle(mux, "POST /api/tasks", perm.Write, s.createTask)
+	s.handle(mux, "GET /api/skill-gaps", perm.Read, s.skillGaps)
+	s.handle(mux, "GET /api/task-categories", perm.Read, s.pgListTaskCategories)
+	s.handle(mux, "POST /api/task-categories", perm.Write, s.pgCreateTaskCategory)
+	s.handle(mux, "PATCH /api/task-categories/{id}", perm.Write, s.pgRenameTaskCategory)
+	s.handle(mux, "DELETE /api/task-categories/{id}", perm.Write, s.pgDeleteTaskCategory)
+	s.handle(mux, "POST /api/tasks/category/batch", perm.Write, s.updateTasksCategoryBatch)
+	s.handle(mux, "GET /api/task-templates", perm.Read, s.pgListTaskTemplates)
+	s.handle(mux, "POST /api/task-templates", perm.Write, s.pgCreateTaskTemplate)
+	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Write, s.pgUpdateTaskTemplate)
+	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Write, s.pgDeleteTaskTemplate)
+	s.handle(mux, "GET /api/tasks/{id}", perm.Read, s.getTask)
+	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Read, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Read, s.taskEgress)
+	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Read, s.taskLessons)
+	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Write, s.extractTaskLessons)
+	s.handle(mux, "PATCH /api/tasks/{id}", perm.Write, s.updateTaskMetadata)
+	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Write, s.updateTaskCategory)
 	// task-level asset interception/allow rules
-	s.handle(mux, "GET /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptListRules)
-	s.handle(mux, "POST /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptCreateRule)
-	s.handle(mux, "PUT /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptUpdateRule)
-	s.handle(mux, "DELETE /api/tasks/{id}/intercept-rules/{rid}", perm.Authenticated, s.taskInterceptDeleteRule)
-	s.handle(mux, "POST /api/tasks/{id}/intercept-rules/{rid}/toggle", perm.Authenticated, s.taskInterceptToggleRule)
-	s.handle(mux, "GET /api/tasks/{id}/target-pins", perm.Authenticated, s.taskListTargetPins)
-	s.handle(mux, "POST /api/tasks/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.taskRevokeTargetPin)
-	s.handle(mux, "POST /api/tasks/control/batch", perm.Authenticated, s.controlTasksBatch)
-	s.handle(mux, "GET /api/task-archives", perm.Authenticated, s.listTaskArchives)
-	s.handle(mux, "GET /api/task-archives/{id}", perm.Authenticated, s.getTaskArchive)
-	s.handle(mux, "GET /api/tasks/{id}/credentials", perm.Authenticated, s.listTaskCredentials)
-	s.handle(mux, "POST /api/tasks/{id}/credentials", perm.Authenticated, s.addTaskCredential)
-	s.handle(mux, "DELETE /api/tasks/{id}/credentials/{cid}", perm.Authenticated, s.deleteTaskCredential)
-	s.handle(mux, "POST /api/tasks/{id}/archive", perm.Authenticated, s.queueTaskArchive)
-	s.handle(mux, "POST /api/tasks/archive/batch", perm.Authenticated, s.queueTaskArchivesBatch)
-	s.handle(mux, "POST /api/task-archives/{id}/restore", perm.Authenticated, s.queueTaskArchiveRestore)
-	s.handle(mux, "POST /api/task-archives/restore/batch", perm.Authenticated, s.restoreTaskArchivesBatch)
-	s.handle(mux, "DELETE /api/task-archives/{id}", perm.Authenticated, s.queueTaskArchiveDelete)
-	s.handle(mux, "POST /api/task-archives/delete/batch", perm.Authenticated, s.deleteTaskArchivesBatch)
-	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Authenticated, s.taskCoverage)
-	s.handle(mux, "GET /api/tasks/{id}/coverage/frontier", perm.Authenticated, s.taskCoverageFrontier)
-	s.handle(mux, "POST /api/tasks/{id}/coverage/waive", perm.Authenticated, s.waiveTaskCoverageFrontier)
-	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Authenticated, s.taskCoverageGraph)
-	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
-	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)
-	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
-	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Authenticated, s.taskIntentAssets)
+	s.handle(mux, "GET /api/tasks/{id}/intercept-rules", perm.Read, s.taskInterceptListRules)
+	s.handle(mux, "POST /api/tasks/{id}/intercept-rules", perm.Write, s.taskInterceptCreateRule)
+	s.handle(mux, "PUT /api/tasks/{id}/intercept-rules/{rid}", perm.Write, s.taskInterceptUpdateRule)
+	s.handle(mux, "DELETE /api/tasks/{id}/intercept-rules/{rid}", perm.Write, s.taskInterceptDeleteRule)
+	s.handle(mux, "POST /api/tasks/{id}/intercept-rules/{rid}/toggle", perm.Write, s.taskInterceptToggleRule)
+	s.handle(mux, "GET /api/tasks/{id}/target-pins", perm.Read, s.taskListTargetPins)
+	s.handle(mux, "POST /api/tasks/{id}/target-pins/{pid}/revoke", perm.Write, s.taskRevokeTargetPin)
+	s.handle(mux, "POST /api/tasks/control/batch", perm.Write, s.controlTasksBatch)
+	s.handle(mux, "GET /api/task-archives", perm.Read, s.listTaskArchives)
+	s.handle(mux, "GET /api/task-archives/{id}", perm.Read, s.getTaskArchive)
+	s.handle(mux, "GET /api/tasks/{id}/credentials", perm.Admin, s.listTaskCredentials)
+	s.handle(mux, "POST /api/tasks/{id}/credentials", perm.Admin, s.addTaskCredential)
+	s.handle(mux, "DELETE /api/tasks/{id}/credentials/{cid}", perm.Admin, s.deleteTaskCredential)
+	s.handle(mux, "POST /api/tasks/{id}/archive", perm.Write, s.queueTaskArchive)
+	s.handle(mux, "POST /api/tasks/archive/batch", perm.Write, s.queueTaskArchivesBatch)
+	s.handle(mux, "POST /api/task-archives/{id}/restore", perm.Write, s.queueTaskArchiveRestore)
+	s.handle(mux, "POST /api/task-archives/restore/batch", perm.Write, s.restoreTaskArchivesBatch)
+	s.handle(mux, "DELETE /api/task-archives/{id}", perm.Write, s.queueTaskArchiveDelete)
+	s.handle(mux, "POST /api/task-archives/delete/batch", perm.Write, s.deleteTaskArchivesBatch)
+	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Read, s.taskCoverage)
+	s.handle(mux, "GET /api/tasks/{id}/coverage/frontier", perm.Read, s.taskCoverageFrontier)
+	s.handle(mux, "POST /api/tasks/{id}/coverage/waive", perm.Write, s.waiveTaskCoverageFrontier)
+	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Read, s.taskCoverageGraph)
+	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Read, s.taskAssetRefs)
+	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Write, s.attachTaskAssets)
+	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Write, s.detachTaskAsset)
+	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.Read, s.taskIntentAssets)
 
 	// workspace file manager (over workDir)
-	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
-	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.wsRead)
-	s.handle(mux, "POST /api/workspace/write", perm.Authenticated, s.wsWrite)
-	s.handle(mux, "POST /api/workspace/mkdir", perm.Authenticated, s.wsMkdir)
-	s.handle(mux, "DELETE /api/workspace/delete", perm.Authenticated, s.wsDelete)
-	s.handle(mux, "GET /api/workspace/download", perm.Authenticated, s.wsDownload)
-	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
-	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
-	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
-	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
-	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
-	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
-	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
-	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
-	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
-	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
-	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
-	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
-	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
-	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
-	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
-	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
-	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
-	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
-	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
-	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
-	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
+	s.handle(mux, "GET /api/workspace/list", perm.Read, s.wsList)
+	s.handle(mux, "GET /api/workspace/read", perm.Read, s.wsRead)
+	s.handle(mux, "POST /api/workspace/write", perm.Admin, s.wsWrite)
+	s.handle(mux, "POST /api/workspace/mkdir", perm.Admin, s.wsMkdir)
+	s.handle(mux, "DELETE /api/workspace/delete", perm.Admin, s.wsDelete)
+	s.handle(mux, "GET /api/workspace/download", perm.Read, s.wsDownload)
+	s.handle(mux, "POST /api/workspace/upload", perm.Admin, s.wsUpload)
+	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Read, s.taskScopeList)
+	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Write, s.taskScopeAdd)
+	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Write, s.taskScopeDelete)
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Read, s.listGoals)                        // goal management: list all goals of this task
+	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Write, s.addGoal)                        // goal management: human-added goal (revives the task)
+	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Write, s.editGoal)                // goal management: edit a goal (revives the task)
+	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Write, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Read, s.listConstraints)            // constraint management: list this task's operation constraints
+	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Write, s.addConstraint)            // constraint management: add a constraint (planner not notified)
+	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Write, s.editConstraint)    // constraint management: edit a constraint
+	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Write, s.deleteConstraint) // constraint management: delete a constraint
+	s.handle(mux, "POST /api/tasks/{id}/control", perm.Write, s.control)
+	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Write, s.retargetTaskHandler)
+	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Write, s.extendTaskHandler)
+	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Write, s.updateTaskLLMProfiles)
+	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Read, s.taskLLMResolutionHandler)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Write, s.controlIntent)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Write, s.sendWorkerMessage)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Write, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
+	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Write, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "POST /api/active", perm.Admin, s.setActive)
 
-	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
-	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
-	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
-	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
+	s.handle(mux, "GET /api/llm", perm.Admin, s.getLLM)
+	s.handle(mux, "POST /api/llm", perm.Admin, s.setLLM)
+	s.handle(mux, "POST /api/llm/test", perm.Admin, s.testLLM)
+	s.handle(mux, "POST /api/llm/policy", perm.Admin, s.previewLLMPolicy)
 
 	// asset system
-	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
-	s.handle(mux, "GET /api/assets/counts", perm.Authenticated, s.assetCounts)
-	s.handle(mux, "POST /api/assets", perm.Authenticated, s.insertAssets)
-	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
+	s.handle(mux, "GET /api/assets", perm.Read, s.listAssets)
+	s.handle(mux, "GET /api/assets/counts", perm.Read, s.assetCounts)
+	s.handle(mux, "POST /api/assets", perm.Write, s.insertAssets)
+	s.handle(mux, "DELETE /api/assets", perm.Write, s.deleteAssets)
 
 	// company system
-	s.handle(mux, "GET /api/companies", perm.Authenticated, s.listCompanies)
-	s.handle(mux, "POST /api/companies", perm.Authenticated, s.createCompany)
-	s.handle(mux, "GET /api/companies/{id}", perm.Authenticated, s.getCompany)
-	s.handle(mux, "DELETE /api/companies/{id}", perm.Authenticated, s.deleteCompany)
-	s.handle(mux, "POST /api/companies/{id}/scope", perm.Authenticated, s.addCompanyScope)
-	s.handle(mux, "POST /api/companies/reattribute", perm.Authenticated, s.reattribute)
+	s.handle(mux, "GET /api/companies", perm.Read, s.listCompanies)
+	s.handle(mux, "POST /api/companies", perm.Admin, s.createCompany)
+	s.handle(mux, "GET /api/companies/{id}", perm.Read, s.getCompany)
+	s.handle(mux, "DELETE /api/companies/{id}", perm.Admin, s.deleteCompany)
+	s.handle(mux, "POST /api/companies/{id}/scope", perm.Write, s.addCompanyScope)
+	s.handle(mux, "POST /api/companies/reattribute", perm.Admin, s.reattribute)
 
-	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.frontier)
-	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.findings)
-	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.findingGroups)
-	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
-	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
-	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	s.handle(mux, "GET /api/exploration/frontier", perm.Read, s.frontier)
+	s.handle(mux, "GET /api/exploration/findings", perm.Read, s.findings)
+	s.handle(mux, "GET /api/exploration/findings/groups", perm.Read, s.findingGroups)
+	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Read, s.findingAssetTree)
+	s.handle(mux, "GET /api/exploration/findings/stats", perm.Read, s.findingStats)
+	s.handle(mux, "GET /api/exploration/findings/export", perm.Read, s.findingsExport)
 	s.registerFindingTraffic(mux)
-	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
-	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
-	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
-	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
-	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
-	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
-	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
-	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
-	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
-	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
-	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
-	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
-	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.explorationNodes)
-	s.handle(mux, "GET /api/exploration/activity", perm.Authenticated, s.activity)
-	s.handle(mux, "GET /api/exploration/activity/history", perm.Authenticated, s.activityHistory)
-	s.handle(mux, "GET /api/exploration/main-sessions", perm.Authenticated, s.mainSessions)
-	s.handle(mux, "POST /api/exploration/main-session/new", perm.Authenticated, s.newMainSession)
-	s.handle(mux, "GET /api/exploration/activity/stream", perm.Authenticated, s.streamActivity)
-	s.handle(mux, "GET /api/exploration/activity/{seq}", perm.Authenticated, s.activityDetail)
-	s.handle(mux, "GET /api/exploration/tokens", perm.Authenticated, s.tokenStats)
-	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
-	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
-	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
+	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Read, s.getFinding)
+	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Read, s.findingLineage)
+	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Write, s.deepenFinding)
+	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Read, s.listFindingRetests)
+	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Read, s.listActiveFindingRetests)
+	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Write, s.startFindingRetest)
+	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Write, s.patchFinding)
+	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Write, s.bulkPatchFindingStatus)
+	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Write, s.bulkPatchFindingReportState)
+	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Write, s.deleteFinding)
+	s.handle(mux, "GET /api/exploration/intents", perm.Read, s.intents)
+	s.handle(mux, "GET /api/exploration/graph", perm.Read, s.explorationGraph)
+	s.handle(mux, "GET /api/exploration/nodes", perm.Read, s.explorationNodes)
+	s.handle(mux, "GET /api/exploration/activity", perm.Read, s.activity)
+	s.handle(mux, "GET /api/exploration/activity/history", perm.Read, s.activityHistory)
+	s.handle(mux, "GET /api/exploration/main-sessions", perm.Read, s.mainSessions)
+	s.handle(mux, "POST /api/exploration/main-session/new", perm.Write, s.newMainSession)
+	s.handle(mux, "GET /api/exploration/activity/stream", perm.Read, s.streamActivity)
+	s.handle(mux, "GET /api/exploration/activity/{seq}", perm.Read, s.activityDetail)
+	s.handle(mux, "GET /api/exploration/tokens", perm.Read, s.tokenStats)
+	s.handle(mux, "GET /api/tokens/daily", perm.Read, s.tokenDailyStats)
+	s.handle(mux, "GET /api/tokens/conversations", perm.Read, s.conversationTokens)
+	s.handle(mux, "GET /api/tokens/usage", perm.Read, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
 
-	s.handle(mux, "GET /api/audit", perm.Authenticated, s.getAudit)
-	s.handle(mux, "POST /api/gc", perm.Authenticated, s.gc)
-	s.handle(mux, "GET /api/traffic", perm.Authenticated, s.getTraffic)
-	s.handle(mux, "GET /api/traffic/hosts", perm.Authenticated, s.getTrafficHosts)
-	s.handle(mux, "DELETE /api/traffic", perm.Authenticated, s.deleteTraffic)
-	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
-	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
-	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
-	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
-	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
-	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
-	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
-	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
-	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
-	s.handle(mux, "GET /api/commands", perm.Authenticated, s.pgListCommands)
-	s.handle(mux, "GET /api/commands/stats", perm.Authenticated, s.pgToolStats) // aggregate call counts per tool
-	s.handle(mux, "GET /api/llm/records", perm.Authenticated, s.pgListLLMRecords)
-	s.handle(mux, "GET /api/llm/context/summary", perm.Authenticated, s.pgLLMContextSummary)
-	s.handle(mux, "DELETE /api/llm/records", perm.Authenticated, s.pgDeleteLLMRecords)
-	s.handle(mux, "GET /api/llm/records/tasks", perm.Authenticated, s.pgLLMTasks)
-	s.handle(mux, "GET /api/llm/records/by-model", perm.Authenticated, s.pgTokenByModel) // aggregate this task's token usage by model
-	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
-	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
-	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
-	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
-	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
-	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
-	s.handle(mux, "GET /api/notify/meta", perm.Authenticated, s.notifyMeta)
-	s.handle(mux, "GET /api/notify/channels", perm.Authenticated, s.notifyListChannels)
-	s.handle(mux, "POST /api/notify/channels", perm.Authenticated, s.notifyCreateChannel)
-	s.handle(mux, "PATCH /api/notify/channels/{id}", perm.Authenticated, s.notifyUpdateChannel)
-	s.handle(mux, "DELETE /api/notify/channels/{id}", perm.Authenticated, s.notifyDeleteChannel)
-	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Authenticated, s.notifyTestChannel)
-	s.handle(mux, "GET /api/notify/deliveries", perm.Authenticated, s.notifyListDeliveries)
-	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Authenticated, s.notifyRetryDelivery)
+	s.handle(mux, "GET /api/audit", perm.Read, s.getAudit)
+	s.handle(mux, "POST /api/gc", perm.Admin, s.gc)
+	s.handle(mux, "GET /api/traffic", perm.Read, s.getTraffic)
+	s.handle(mux, "GET /api/traffic/hosts", perm.Read, s.getTrafficHosts)
+	s.handle(mux, "DELETE /api/traffic", perm.Admin, s.deleteTraffic)
+	s.handle(mux, "DELETE /api/traffic/hosts", perm.Admin, s.deleteTrafficHosts)
+	s.handle(mux, "DELETE /api/traffic/all", perm.Admin, s.deleteAllTraffic)
+	s.handle(mux, "GET /api/traffic/exchange", perm.Read, s.getTrafficExchange)
+	s.handle(mux, "GET /api/traffic/stream", perm.Read, s.getTrafficStream)
+	s.handle(mux, "GET /api/traffic/blob", perm.Read, s.getTrafficBlob)
+	s.handle(mux, "POST /api/traffic/ingest", perm.Write, s.ingestTraffic)
+	s.handle(mux, "POST /api/traffic/replay", perm.Write, s.replayTraffic)
+	s.handle(mux, "POST /api/traffic/import/har", perm.Write, s.importTrafficHAR)
+	s.handle(mux, "GET /api/traffic/export/har", perm.Read, s.exportTrafficHAR)
+	s.handle(mux, "GET /api/commands", perm.Read, s.pgListCommands)
+	s.handle(mux, "GET /api/commands/stats", perm.Read, s.pgToolStats) // aggregate call counts per tool
+	s.handle(mux, "GET /api/llm/records", perm.Read, s.pgListLLMRecords)
+	s.handle(mux, "GET /api/llm/context/summary", perm.Read, s.pgLLMContextSummary)
+	s.handle(mux, "DELETE /api/llm/records", perm.Admin, s.pgDeleteLLMRecords)
+	s.handle(mux, "GET /api/llm/records/tasks", perm.Read, s.pgLLMTasks)
+	s.handle(mux, "GET /api/llm/records/by-model", perm.Read, s.pgTokenByModel) // aggregate this task's token usage by model
+	s.handle(mux, "GET /api/llm/records/{id}", perm.Read, s.pgGetLLMRecord)
+	s.handle(mux, "GET /api/settings", perm.Admin, s.getSettings)
+	s.handle(mux, "PUT /api/settings", perm.Admin, s.putSettings)
+	s.handle(mux, "GET /api/settings/noise", perm.Admin, s.noiseStatus) // current noise profile + per-host counters (no reset)
+	// Vulnerability IM push.
+	s.handle(mux, "GET /api/notify/meta", perm.Read, s.notifyMeta)
+	s.handle(mux, "GET /api/notify/channels", perm.Read, s.notifyListChannels)
+	s.handle(mux, "POST /api/notify/channels", perm.Admin, s.notifyCreateChannel)
+	s.handle(mux, "PATCH /api/notify/channels/{id}", perm.Admin, s.notifyUpdateChannel)
+	s.handle(mux, "DELETE /api/notify/channels/{id}", perm.Admin, s.notifyDeleteChannel)
+	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Admin, s.notifyTestChannel)
+	s.handle(mux, "GET /api/notify/deliveries", perm.Read, s.notifyListDeliveries)
+	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Admin, s.notifyRetryDelivery)
 	// Inbound chat bridges, one per transport kind (telegram).
-	s.handle(mux, "GET /api/chat-bridges", perm.Authenticated, s.chatBridgeList)
-	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
-	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
-	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
-	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
-	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
-	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
-	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
-	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
-	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
-	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
+	s.handle(mux, "GET /api/chat-bridges", perm.Read, s.chatBridgeList)
+	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Admin, s.chatBridgeSave)
+	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Admin, s.chatBridgeTest)
+	s.handle(mux, "POST /api/settings/web-search/test", perm.Admin, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Admin, s.testGlobalProxy)
+	s.handle(mux, "GET /api/report", perm.Read, s.getReport)
+	s.handle(mux, "GET /api/chat/mentions", perm.Read, s.searchChatMentions)
+	s.handle(mux, "POST /api/chat", perm.Write, s.chat)
+	s.handle(mux, "POST /api/chat/upload", perm.Write, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Read, s.taskChatStatus)
+	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Write, s.stopChat)
 
-	// --- Admin API (PostgreSQL data source; new database & admin console plan) ---
-	s.handle(mux, "DELETE /api/tasks/{id}", perm.Authenticated, s.pgDeleteTask)
-	// Agents
+	// --- Admin API (PostgreSQL data source) ---
+	s.handle(mux, "DELETE /api/tasks/{id}", perm.Write, s.pgDeleteTask)
 	// conversations (chat page)
-	s.handle(mux, "GET /api/conversations", perm.Authenticated, s.pgListConversations)
-	s.handle(mux, "POST /api/conversations", perm.Authenticated, s.pgCreateConversation)
-	s.handle(mux, "POST /api/conversations/delete/batch", perm.Authenticated, s.pgDeleteConversationsBatch)
-	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.pgRenameConversation)
-	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Authenticated, s.pgUpdateConversation)
-	s.handle(mux, "DELETE /api/conversations/{id}", perm.Authenticated, s.pgDeleteConversation)
-	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Authenticated, s.pgConversationMessages)
-	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Authenticated, s.pgSendConversationMessage)
-	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Authenticated, s.pgStopConversation)
-	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Authenticated, s.pgConversationMsgDetail)
-	s.handle(mux, "GET /api/conversations/{id}/target-pins", perm.Authenticated, s.convListTargetPins)
-	s.handle(mux, "POST /api/conversations/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
+	s.handle(mux, "GET /api/conversations", perm.Read, s.pgListConversations)
+	s.handle(mux, "POST /api/conversations", perm.Write, s.pgCreateConversation)
+	s.handle(mux, "POST /api/conversations/delete/batch", perm.Write, s.pgDeleteConversationsBatch)
+	s.handle(mux, "PATCH /api/conversations/{id}", perm.Write, s.pgRenameConversation)
+	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Write, s.pgUpdateConversation)
+	s.handle(mux, "DELETE /api/conversations/{id}", perm.Write, s.pgDeleteConversation)
+	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Read, s.pgConversationMessages)
+	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Write, s.pgSendConversationMessage)
+	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Write, s.pgStopConversation)
+	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Read, s.pgConversationMsgDetail)
+	s.handle(mux, "GET /api/conversations/{id}/target-pins", perm.Read, s.convListTargetPins)
+	s.handle(mux, "POST /api/conversations/{id}/target-pins/{pid}/revoke", perm.Write, s.convRevokeTargetPin)
 
-	s.handle(mux, "GET /api/agents", perm.Authenticated, s.pgListAgents)
-	s.handle(mux, "POST /api/agents", perm.Authenticated, s.pgCreateAgent)
-	s.handle(mux, "GET /api/agents/{key}", perm.Authenticated, s.pgGetAgent)
-	s.handle(mux, "PATCH /api/agents/{key}", perm.Authenticated, s.pgUpdateAgent)
-	s.handle(mux, "DELETE /api/agents/{key}", perm.Authenticated, s.pgDeleteAgent)
-	s.handle(mux, "PUT /api/agents/{key}/config", perm.Authenticated, s.pgSaveAgentConfig)
-	s.handle(mux, "PUT /api/agents/{key}/prompt", perm.Authenticated, s.pgSavePrompt)
-	s.handle(mux, "POST /api/agents/{key}/prompt/reset", perm.Authenticated, s.pgResetPrompt)
-	s.handle(mux, "PUT /api/agents/{key}/wrapup", perm.Authenticated, s.pgSaveWrapup)
-	s.handle(mux, "POST /api/agents/{key}/wrapup/reset", perm.Authenticated, s.pgResetWrapup)
-	s.handle(mux, "PUT /api/agents/{key}/wrapup/task-timeout", perm.Authenticated, s.pgSaveTaskTimeoutWrapup)
-	s.handle(mux, "POST /api/agents/{key}/wrapup/task-timeout/reset", perm.Authenticated, s.pgResetTaskTimeoutWrapup)
-	s.handle(mux, "GET /api/agents/{key}/triggers", perm.Authenticated, s.pgListTriggers)
-	s.handle(mux, "POST /api/agents/{key}/triggers", perm.Authenticated, s.pgCreateTrigger)
-	s.handle(mux, "PATCH /api/triggers/{id}", perm.Authenticated, s.pgUpdateTrigger)
-	s.handle(mux, "DELETE /api/triggers/{id}", perm.Authenticated, s.pgDeleteTrigger)
-	s.handle(mux, "GET /api/agents/{key}/prompts", perm.Authenticated, s.pgListPromptVersions)
-	s.handle(mux, "GET /api/agents/{key}/variables", perm.Authenticated, s.pgPromptVars)
-	s.handle(mux, "POST /api/agents/{key}/prompt/preview", perm.Authenticated, s.pgPreviewPrompt)
-	s.handle(mux, "GET /api/agents/{key}/visibility", perm.Authenticated, s.pgGetAgentVisibility)
-	s.handle(mux, "PUT /api/agents/{key}/visibility", perm.Authenticated, s.pgSetAgentVisibility)
-	// built-in tool catalog (description/param defaults editable, bound per agent; key and handler live in code)
-	s.handle(mux, "GET /api/tools", perm.Authenticated, s.pgListTools)
-	s.handle(mux, "PUT /api/tools/{key}", perm.Authenticated, s.pgUpdateTool)
-	s.handle(mux, "POST /api/tools/custom", perm.Authenticated, s.pgCreateCustomTool)
-	s.handle(mux, "POST /api/tools/custom/test", perm.Authenticated, s.pgTestCustomTool)
-	s.handle(mux, "PUT /api/tools/custom/{key}", perm.Authenticated, s.pgUpdateCustomTool)
-	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Authenticated, s.pgDeleteCustomTool)
-	s.handle(mux, "POST /api/settings/python/detect", perm.Authenticated, s.pgDetectPython)
-	s.handle(mux, "POST /api/tools/{key}/reset", perm.Authenticated, s.pgResetTool)
+	s.handle(mux, "GET /api/agents", perm.Read, s.pgListAgents)
+	s.handle(mux, "POST /api/agents", perm.Admin, s.pgCreateAgent)
+	s.handle(mux, "GET /api/agents/{key}", perm.Read, s.pgGetAgent)
+	s.handle(mux, "PATCH /api/agents/{key}", perm.Admin, s.pgUpdateAgent)
+	s.handle(mux, "DELETE /api/agents/{key}", perm.Admin, s.pgDeleteAgent)
+	s.handle(mux, "PUT /api/agents/{key}/config", perm.Admin, s.pgSaveAgentConfig)
+	s.handle(mux, "PUT /api/agents/{key}/prompt", perm.Admin, s.pgSavePrompt)
+	s.handle(mux, "POST /api/agents/{key}/prompt/reset", perm.Admin, s.pgResetPrompt)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup", perm.Admin, s.pgSaveWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/reset", perm.Admin, s.pgResetWrapup)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup/task-timeout", perm.Admin, s.pgSaveTaskTimeoutWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/task-timeout/reset", perm.Admin, s.pgResetTaskTimeoutWrapup)
+	s.handle(mux, "GET /api/agents/{key}/triggers", perm.Read, s.pgListTriggers)
+	s.handle(mux, "POST /api/agents/{key}/triggers", perm.Admin, s.pgCreateTrigger)
+	s.handle(mux, "PATCH /api/triggers/{id}", perm.Admin, s.pgUpdateTrigger)
+	s.handle(mux, "DELETE /api/triggers/{id}", perm.Admin, s.pgDeleteTrigger)
+	s.handle(mux, "GET /api/agents/{key}/prompts", perm.Read, s.pgListPromptVersions)
+	s.handle(mux, "GET /api/agents/{key}/variables", perm.Read, s.pgPromptVars)
+	s.handle(mux, "POST /api/agents/{key}/prompt/preview", perm.Read, s.pgPreviewPrompt)
+	s.handle(mux, "GET /api/agents/{key}/visibility", perm.Read, s.pgGetAgentVisibility)
+	s.handle(mux, "PUT /api/agents/{key}/visibility", perm.Admin, s.pgSetAgentVisibility)
+	// built-in tool catalog
+	s.handle(mux, "GET /api/tools", perm.Read, s.pgListTools)
+	s.handle(mux, "PUT /api/tools/{key}", perm.Admin, s.pgUpdateTool)
+	s.handle(mux, "POST /api/tools/custom", perm.Admin, s.pgCreateCustomTool)
+	s.handle(mux, "POST /api/tools/custom/test", perm.Admin, s.pgTestCustomTool)
+	s.handle(mux, "PUT /api/tools/custom/{key}", perm.Admin, s.pgUpdateCustomTool)
+	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Admin, s.pgDeleteCustomTool)
+	s.handle(mux, "POST /api/settings/python/detect", perm.Admin, s.pgDetectPython)
+	s.handle(mux, "POST /api/tools/{key}/reset", perm.Admin, s.pgResetTool)
 	// MCP CRUD
-	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
-	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)
-	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
-	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
-	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
+	s.handle(mux, "GET /api/mcp", perm.Admin, s.pgListMCP)
+	s.handle(mux, "POST /api/mcp", perm.Admin, s.pgSaveMCP)
+	s.handle(mux, "DELETE /api/mcp/{id}", perm.Admin, s.pgDeleteMCP)
+	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Admin, s.pgMCPTools)
+	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Admin, s.pgRefreshMCP)
 	// asset sync — ScopeSentry data source
-	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
-	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
-	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
-	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
-	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Admin, s.syncSSStatus)
+	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Admin, s.syncSSDatasource)
+	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Admin, s.syncSSProjects)
+	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Admin, s.syncSSTasks)
+	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Admin, s.syncSSRun)
 	// Skill CRUD (filesystem)
-	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
-	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
-	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
-	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
-	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
-	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
-	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Authenticated, s.fsUpdateSkillMeta)
-	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Authenticated, s.fsCreateDir)
-	s.handle(mux, "GET /api/skills/{name}/files", perm.Authenticated, s.fsListFiles)
+	s.handle(mux, "GET /api/skills", perm.Read, s.fsListSkills)
+	s.handle(mux, "POST /api/skills", perm.Admin, s.fsCreateSkill)
+	s.handle(mux, "POST /api/skills/upload", perm.Admin, s.fsUploadSkill)
+	s.handle(mux, "DELETE /api/skills/{name}", perm.Admin, s.fsDeleteSkill)
+	s.handle(mux, "GET /api/skills/missing", perm.Read, s.fsMissingSkills)
+	s.handle(mux, "GET /api/skills/{name}/usage", perm.Read, s.fsSkillUsage)
+	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Admin, s.fsUpdateSkillMeta)
+	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Admin, s.fsCreateDir)
+	s.handle(mux, "GET /api/skills/{name}/files", perm.Read, s.fsListFiles)
 	// {file...} captures path segments including slashes (e.g. scripts/extract.py)
-	s.handle(mux, "GET /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsReadFile)
-	s.handle(mux, "PUT /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsWriteFile)
-	s.handle(mux, "DELETE /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsDeletePath)
-	// MCP resource-side visibility (more specific skill routes match first)
-	s.handle(mux, "GET /api/visibility/{kind}/{id}", perm.Authenticated, s.pgResourceVisibility)
-	s.handle(mux, "POST /api/visibility/toggle", perm.Authenticated, s.pgToggleVisibility)
-	// Skill visibility (by name, more specific, takes priority over the wildcard routes above)
-	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Authenticated, s.pgSkillVisibility)
-	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
+	s.handle(mux, "GET /api/skills/{name}/files/{file...}", perm.Read, s.fsReadFile)
+	s.handle(mux, "PUT /api/skills/{name}/files/{file...}", perm.Admin, s.fsWriteFile)
+	s.handle(mux, "DELETE /api/skills/{name}/files/{file...}", perm.Admin, s.fsDeletePath)
+	// MCP resource-side visibility
+	s.handle(mux, "GET /api/visibility/{kind}/{id}", perm.Read, s.pgResourceVisibility)
+	s.handle(mux, "POST /api/visibility/toggle", perm.Admin, s.pgToggleVisibility)
+	// Skill visibility
+	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Read, s.pgSkillVisibility)
+	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Admin, s.pgToggleSkillVisibility)
 	// LLM multi-profile
-	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
-	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
-	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
-	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
-	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
-	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
-	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
-	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
-	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
+	s.handle(mux, "GET /api/llm/profiles", perm.Admin, s.pgListProfiles)
+	s.handle(mux, "POST /api/llm/profiles", perm.Admin, s.pgSaveProfile)
+	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Admin, s.pgDeleteProfile)
+	s.handle(mux, "POST /api/llm/profiles/active", perm.Admin, s.pgActivateProfile)
+	s.handle(mux, "GET /api/llm/retry-policy", perm.Admin, s.pgGetLLMRetryPolicy)
+	s.handle(mux, "POST /api/llm/retry-policy", perm.Admin, s.pgSaveLLMRetryPolicy)
+	s.handle(mux, "GET /api/llm/pool", perm.Admin, s.pgLLMPoolStatus)
+	s.handle(mux, "POST /api/llm/pool/reset", perm.Admin, s.pgLLMPoolReset)
+	s.handle(mux, "POST /api/llm/models", perm.Admin, s.pgListModels)
 
 	// interception rule management
-	s.handle(mux, "GET /api/intercept/rules", perm.Authenticated, s.interceptListRules)
-	s.handle(mux, "POST /api/intercept/rules", perm.Authenticated, s.interceptCreateRule)
-	s.handle(mux, "PUT /api/intercept/rules/{id}", perm.Authenticated, s.interceptUpdateRule)
-	s.handle(mux, "DELETE /api/intercept/rules/{id}", perm.Authenticated, s.interceptDeleteRule)
-	s.handle(mux, "POST /api/intercept/rules/{id}/toggle", perm.Authenticated, s.interceptToggleRule)
+	s.handle(mux, "GET /api/intercept/rules", perm.Read, s.interceptListRules)
+	s.handle(mux, "POST /api/intercept/rules", perm.Admin, s.interceptCreateRule)
+	s.handle(mux, "PUT /api/intercept/rules/{id}", perm.Admin, s.interceptUpdateRule)
+	s.handle(mux, "DELETE /api/intercept/rules/{id}", perm.Admin, s.interceptDeleteRule)
+	s.handle(mux, "POST /api/intercept/rules/{id}/toggle", perm.Admin, s.interceptToggleRule)
 
-	// capture-proxy rewrite rule management (stored and compiled; not applied by the proxy yet)
-	s.handle(mux, "GET /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteListRules)
-	s.handle(mux, "POST /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteCreateRule)
-	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
-	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
-	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
-	// Proxy pool (#545): stored candidates for the global proxy; activating one sets it.
-	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
-	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
-	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
-	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
-	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
+	// capture-proxy rewrite rule management
+	s.handle(mux, "GET /api/traffic/rewrite-rules", perm.Read, s.rewriteListRules)
+	s.handle(mux, "POST /api/traffic/rewrite-rules", perm.Write, s.rewriteCreateRule)
+	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Write, s.rewriteUpdateRule)
+	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Write, s.rewriteDeleteRule)
+	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Write, s.rewriteToggleRule)
+	// Proxy pool
+	s.handle(mux, "GET /api/proxy-pool", perm.Admin, s.proxyPoolList)
+	s.handle(mux, "POST /api/proxy-pool", perm.Admin, s.proxyPoolCreate)
+	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Admin, s.proxyPoolUpdate)
+	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Admin, s.proxyPoolDelete)
+	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Admin, s.proxyPoolActivate)
 
-	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
-	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
-	s.handle(mux, "POST /api/traffic/hooks", perm.Authenticated, s.tamperCreateHook)
-	s.handle(mux, "PUT /api/traffic/hooks/{id}", perm.Authenticated, s.tamperUpdateHook)
-	s.handle(mux, "DELETE /api/traffic/hooks/{id}", perm.Authenticated, s.tamperDeleteHook)
-	s.handle(mux, "POST /api/traffic/hooks/{id}/toggle", perm.Authenticated, s.tamperToggleHook)
-	s.handle(mux, "GET /api/traffic/hooks/{id}/versions", perm.Authenticated, s.tamperListHookVersions)
-	s.handle(mux, "POST /api/traffic/hooks/{id}/rollback", perm.Authenticated, s.tamperRollbackHook)
-	s.handle(mux, "POST /api/traffic/hooks/dry-run", perm.Authenticated, s.tamperDryRunHook)
+	// capture-proxy constrained Go tampering hooks (admin only)
+	s.handle(mux, "GET /api/traffic/hooks", perm.Admin, s.tamperListHooks)
+	s.handle(mux, "POST /api/traffic/hooks", perm.Admin, s.tamperCreateHook)
+	s.handle(mux, "PUT /api/traffic/hooks/{id}", perm.Admin, s.tamperUpdateHook)
+	s.handle(mux, "DELETE /api/traffic/hooks/{id}", perm.Admin, s.tamperDeleteHook)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/toggle", perm.Admin, s.tamperToggleHook)
+	s.handle(mux, "GET /api/traffic/hooks/{id}/versions", perm.Admin, s.tamperListHookVersions)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/rollback", perm.Admin, s.tamperRollbackHook)
+	s.handle(mux, "POST /api/traffic/hooks/dry-run", perm.Admin, s.tamperDryRunHook)
 
-	// asset interception rule management (global blocklist: domains/IPs/URLs/CIDRs)
-	s.handle(mux, "GET /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptListRules)
-	s.handle(mux, "POST /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptCreateRule)
-	s.handle(mux, "PUT /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptUpdateRule)
-	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptDeleteRule)
-	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
+	// asset interception rule management
+	s.handle(mux, "GET /api/asset-intercept/rules", perm.Read, s.assetInterceptListRules)
+	s.handle(mux, "POST /api/asset-intercept/rules", perm.Write, s.assetInterceptCreateRule)
+	s.handle(mux, "PUT /api/asset-intercept/rules/{id}", perm.Write, s.assetInterceptUpdateRule)
+	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Write, s.assetInterceptDeleteRule)
+	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Write, s.assetInterceptToggleRule)
 
-	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
-	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
-	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
-	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
-	s.handle(mux, "POST /api/intercept/pending/{id}/always-allow", perm.Authenticated, s.interceptAlwaysAllow) // creates an argv allow rule; the request stays pending
-	s.handle(mux, "GET /api/intercept/history", perm.Authenticated, s.interceptHistory)
-	s.handle(mux, "GET /api/intercept/history/{id}", perm.Authenticated, s.interceptDetail)
-	s.handle(mux, "GET /api/intercept/history/{id}/execution", perm.Authenticated, s.interceptExecution)
-	s.handle(mux, "GET /api/intercept/task/{taskID}", perm.Authenticated, s.interceptListTaskItems)
-	s.handle(mux, "GET /api/intercept/task/{taskID}/pending-summary", perm.Authenticated, s.interceptTaskPendingSummary)
-	s.handle(mux, "GET /api/intercept/tool-config", perm.Authenticated, s.interceptGetToolConfig)
-	s.handle(mux, "PUT /api/intercept/tool-config", perm.Authenticated, s.interceptSetToolConfig)
-	s.handle(mux, "GET /api/target-gate/exemptions", perm.Authenticated, s.targetGateGetExemptions)
-	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
-	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
-	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
-	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
-	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
-	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
+	s.handle(mux, "GET /api/intercept/pending", perm.Read, s.interceptListPending)
+	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Read, s.interceptGetOne)
+	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Write, s.interceptDecide)
+	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Write, s.interceptBatchDecide)
+	s.handle(mux, "POST /api/intercept/pending/{id}/always-allow", perm.Write, s.interceptAlwaysAllow)
+	s.handle(mux, "GET /api/intercept/history", perm.Read, s.interceptHistory)
+	s.handle(mux, "GET /api/intercept/history/{id}", perm.Read, s.interceptDetail)
+	s.handle(mux, "GET /api/intercept/history/{id}/execution", perm.Read, s.interceptExecution)
+	s.handle(mux, "GET /api/intercept/task/{taskID}", perm.Read, s.interceptListTaskItems)
+	s.handle(mux, "GET /api/intercept/task/{taskID}/pending-summary", perm.Read, s.interceptTaskPendingSummary)
+	s.handle(mux, "GET /api/intercept/tool-config", perm.Admin, s.interceptGetToolConfig)
+	s.handle(mux, "PUT /api/intercept/tool-config", perm.Admin, s.interceptSetToolConfig)
+	s.handle(mux, "GET /api/target-gate/exemptions", perm.Admin, s.targetGateGetExemptions)
+	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Admin, s.targetGateSetExemptions)
+	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Read, s.targetGateExemptionHistory)
+	s.handle(mux, "GET /api/target-gate/posture", perm.Read, s.targetGatePosture)
+	s.handle(mux, "GET /api/intercept/judge", perm.Admin, s.interceptGetJudgeConfig)
+	s.handle(mux, "PUT /api/intercept/judge", perm.Admin, s.interceptSetJudgeConfig)
+	s.handle(mux, "GET /api/intercept/judge/usage", perm.Read, s.interceptJudgeUsage)
 
 	return mux
 }
@@ -1201,7 +1212,8 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // with a valid token gets the service name and version; the web UI's
 // preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if !s.sessionOK(extractToken(r)) {
+	p, _ := s.authenticateRequest(r)
+	if p == nil {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -1317,8 +1329,15 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	if companyParam != "" && companyErr == nil && companyID > 0 && !s.requireCompanyTenant(w, r, companyID) {
+		return
+	}
+	p := principalFromRequest(r)
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
+		if !taskAllowedByPrincipal(p, t) {
+			continue
+		}
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
 			continue
 		}
@@ -1991,6 +2010,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("invalid linked companies: at most %d valid companies may be selected", db.MaxTaskCompanyCount))
 		return
 	}
+	if p := principalFromRequest(r); p != nil && !p.Unrestricted {
+		if len(companyIDs) == 0 {
+			writeErr(w, http.StatusForbidden, "Forbidden: restricted users must specify at least one assigned company_ids entry")
+			return
+		}
+		for _, cid := range companyIDs {
+			if !p.AllowsCompany(cid) {
+				writeErr(w, http.StatusForbidden, "Forbidden: company outside user scope")
+				return
+			}
+		}
+	}
 	req.CompanyIDs = companyIDs
 	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
@@ -2271,6 +2302,9 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
+	if !s.requireTaskObjTenant(w, r, t) {
+		return
+	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	metrics, err := s.m.PG().TaskListMetrics(t.ExpID)
 	if err != nil {
@@ -2483,11 +2517,9 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	taskParam := q.Get("task")
 	if taskParam == "" {
-		// With page/limit → server-side pagination {items,total,...}; without → a bare array (for dashboard aggregation,
-		// same compat policy as the intents endpoint). Filtering/sorting is pushed down to SQL uniformly, and the bare
-		// array honours the filters too: the dashboard narrows by the active company through asset_scope.
+		filter := findingFilterFromRequest(r)
 		if q.Get("page") == "" && q.Get("limit") == "" {
-			fs, _ := s.m.pg.ListFindingsFiltered(findingFilterFromQuery(q), 500)
+			fs, _ := s.m.pg.ListFindingsFiltered(filter, 500)
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
 			for _, f := range fs {
@@ -2498,7 +2530,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		page := findingPaginationParam(q.Get("page"), 1, 0)
 		limit := findingPaginationParam(q.Get("limit"), 20, 200)
-		fs, total, err := s.m.pg.ListFindingsPage(findingFilterFromQuery(q), page, limit)
+		fs, total, err := s.m.pg.ListFindingsPage(filter, page, limit)
 		if err != nil {
 			writeInternalErr(w, "findings", err)
 			return
@@ -2514,6 +2546,9 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(taskParam)
 	if t == nil {
 		writeJSON(w, 200, []any{})
+		return
+	}
+	if !s.requireTaskObjTenant(w, r, t) {
 		return
 	}
 	f, err := t.Store.ListByKind(db.KindFinding, 200)
@@ -2615,8 +2650,70 @@ func (s *Server) resolveAssetIDs(ids []int64) map[int64]*db.Asset {
 // findingStats serves the whole-table aggregates (stat cards + vuln-class filter)
 // for the paginated Findings page.
 func (s *Server) findingStats(w http.ResponseWriter, r *http.Request) {
+	comp := strings.TrimSpace(r.URL.Query().Get("company"))
+	if comp != "" {
+		if cid, err := strconv.ParseInt(comp, 10, 64); err == nil && cid > 0 && !s.requireCompanyTenant(w, r, cid) {
+			return
+		}
+	} else if p := principalFromRequest(r); p != nil && !p.Unrestricted {
+		if len(p.CompanyIDs) == 0 {
+			writeJSON(w, 200, &db.FindingStats{})
+			return
+		}
+		// Summarize across the principal's allowed companies via ListFindingsFiltered.
+		fs, err := s.m.pg.ListFindingsFiltered(findingFilterFromRequest(r), 5000)
+		if err != nil {
+			writeInternalErr(w, "findingStats", err)
+			return
+		}
+		st := db.FindingStats{VulnClasses: []string{}, Tasks: []db.FindingTaskOption{}}
+		vcSeen := map[string]struct{}{}
+		taskMap := map[int64]*db.FindingTaskOption{}
+		for _, f := range fs {
+			st.Total++
+			switch strings.ToLower(f.Status) {
+			case "pending":
+				st.Pending++
+			}
+			switch strings.ToLower(f.ReportState) {
+			case "submitted":
+				st.Submitted++
+			case "accepted":
+				st.Accepted++
+			}
+			switch strings.ToLower(f.Severity) {
+			case "critical":
+				st.Critical++
+			case "high":
+				st.High++
+			case "medium":
+				st.Medium++
+			case "low":
+				st.Low++
+			}
+			if f.VulnClass != "" {
+				if _, ok := vcSeen[f.VulnClass]; !ok {
+					vcSeen[f.VulnClass] = struct{}{}
+					st.VulnClasses = append(st.VulnClasses, f.VulnClass)
+				}
+			}
+			if f.TaskID != nil {
+				opt, ok := taskMap[*f.TaskID]
+				if !ok {
+					opt = &db.FindingTaskOption{ID: *f.TaskID, Description: f.TaskDescription}
+					taskMap[*f.TaskID] = opt
+				}
+				opt.Count++
+			}
+		}
+		for _, opt := range taskMap {
+			st.Tasks = append(st.Tasks, *opt)
+		}
+		writeJSON(w, 200, st)
+		return
+	}
 	// company narrows the cards to the sidebar's company, with the list's rule.
-	st, err := s.m.pg.FindingStatsForCompany(r.URL.Query().Get("company"))
+	st, err := s.m.pg.FindingStatsForCompany(comp)
 	if err != nil {
 		writeInternalErr(w, "findingStats", err)
 		return
@@ -2639,6 +2736,9 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	if f == nil {
 		writeErr(w, 404, "finding not found")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
@@ -2693,13 +2793,14 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "all":
-		// empty filter = no conditions added.
+		filter.AllowedCompanyIDs = TenantFilterFromRequest(r)
 	case "filtered", "":
-		filter = findingFilterFromQuery(q)
+		filter = findingFilterFromRequest(r)
 	default:
 		writeErr(w, 400, "bad scope: "+scope)
 		return
 	}
+	filter.AllowedCompanyIDs = TenantFilterFromRequest(r)
 
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
@@ -2802,6 +2903,9 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	if !s.requireFindingTenant(w, r, id) {
+		return
+	}
 	empty := map[string]any{"nodes": []any{}, "edges": []any{}}
 	if f.NodeID == nil || f.TaskID == nil {
 		writeJSON(w, 200, empty)
@@ -2828,6 +2932,9 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
 		writeErr(w, 400, "bad finding id")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	var body struct {
@@ -2957,6 +3064,11 @@ func (s *Server) bulkPatchFindingStatus(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "no finding ids")
 		return
 	}
+	for _, id := range ids {
+		if !s.requireFindingTenant(w, r, id) {
+			return
+		}
+	}
 	results, err := s.m.pg.SetFindingStatusesWithNotify(r.Context(), ids, body.Status)
 	if err != nil {
 		writeInternalErr(w, "bulkPatchFindingStatus", err)
@@ -3012,6 +3124,11 @@ func (s *Server) bulkPatchFindingReportState(w http.ResponseWriter, r *http.Requ
 		writeErr(w, 400, "no finding ids")
 		return
 	}
+	for _, id := range ids {
+		if !s.requireFindingTenant(w, r, id) {
+			return
+		}
+	}
 	results, err := s.m.pg.SetFindingReportStates(r.Context(), ids, body.ReportState)
 	if err != nil {
 		writeInternalErr(w, "bulkPatchFindingReportState", err)
@@ -3035,6 +3152,9 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
 		writeErr(w, 400, "bad finding id")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	n, err := s.m.pg.DeleteFinding(id)
@@ -3424,6 +3544,9 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
+	if !s.requireTaskObjTenant(w, r, t) {
+		return
+	}
 	q := r.URL.Query()
 	sess := q.Get("session")
 	filter, ok := parseActivitySession(sess)
@@ -3612,8 +3735,8 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	tok, src := extractRequestCredential(r)
+	if !s.credentialLive(tok, src) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
 	}
@@ -3632,7 +3755,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	lines, cursor := logSink.recent(since, 1000)
 	for _, l := range lines {
-		if !s.sessionOK(tok) {
+		if !s.credentialLive(tok, src) {
 			return
 		}
 		send(l)
@@ -3650,7 +3773,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case l, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.credentialLive(tok, src) {
 				return
 			}
 			if l.Seq <= since {
@@ -3659,7 +3782,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			since = l.Seq
 			send(l)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.credentialLive(tok, src) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -3669,14 +3792,17 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	tok, src := extractRequestCredential(r)
+	if !s.credentialLive(tok, src) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
 	}
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.requireTaskObjTenant(w, r, t) {
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -3734,7 +3860,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if !s.credentialLive(tok, src) {
 				return
 			}
 			sendSSE(a)
@@ -3756,7 +3882,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.credentialLive(tok, src) {
 				return
 			}
 			if a.ID <= since {
@@ -3768,7 +3894,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			since = a.ID
 			sendSSE(a)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.credentialLive(tok, src) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -3810,16 +3936,26 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := atoiDefault(q.Get("page"), 0)
 	size := atoiDefault(q.Get("size"), 100)
-	// company narrows the list to the hosts that company owns, so the page
-	// follows the sidebar switcher like every other asset-backed view.
-	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
-	if err != nil {
-		writeInternalErr(w, "getTraffic", err)
+	companyID := int64(atoiDefault(q.Get("company"), 0))
+	if companyID > 0 && !s.requireCompanyTenant(w, r, companyID) {
 		return
 	}
 	pq := parseTrafficPageQuery(q)
-	pq.Hosts = hosts
-	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
+	if q.Get("company") != "" {
+		hosts, err := s.companyHosts(companyID)
+		if err != nil {
+			writeInternalErr(w, "getTraffic", err)
+			return
+		}
+		pq.Hosts = hosts
+		pq.MatchNone = len(hosts) == 0
+	} else if hosts, restrict, err := s.allowedTrafficHostsForPrincipal(r); err != nil {
+		writeInternalErr(w, "getTraffic", err)
+		return
+	} else if restrict {
+		pq.Hosts = hosts
+		pq.MatchNone = len(hosts) == 0
+	}
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
 	enabled := s.m.TrafficEnabled()
@@ -3854,6 +3990,22 @@ func (s *Server) getTrafficHosts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeInternalErr(w, "getTrafficHosts", err)
 		return
+	}
+	if allowed, restrict, err := s.allowedTrafficHostsForPrincipal(r); err != nil {
+		writeInternalErr(w, "getTrafficHosts", err)
+		return
+	} else if restrict {
+		allowedSet := make(map[string]struct{}, len(allowed))
+		for _, a := range allowed {
+			allowedSet[strings.ToLower(strings.TrimSpace(a))] = struct{}{}
+		}
+		filtered := hosts[:0]
+		for _, h := range hosts {
+			if _, ok := allowedSet[strings.ToLower(strings.TrimSpace(h.Host))]; ok {
+				filtered = append(filtered, h)
+			}
+		}
+		hosts = filtered
 	}
 	writeJSON(w, 200, map[string]any{"hosts": hosts})
 }
@@ -3953,6 +4105,25 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 404, err.Error())
 		return
+	}
+	if allowed, restrict, herr := s.allowedTrafficHostsForPrincipal(r); herr != nil {
+		writeInternalErr(w, "getTrafficExchange", herr)
+		return
+	} else if restrict {
+		meta, merr := tr.Meta(id)
+		allowedHost := false
+		if merr == nil {
+			for _, a := range allowed {
+				if strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(meta.Host)) {
+					allowedHost = true
+					break
+				}
+			}
+		}
+		if !allowedHost {
+			writeErr(w, http.StatusForbidden, "Forbidden: exchange host outside user company scope")
+			return
+		}
 	}
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.
@@ -4659,6 +4830,9 @@ func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
+	if !s.requireTaskObjTenant(w, r, t) {
+		return
+	}
 	list, err := t.Store.ListMainSessions()
 	if err != nil {
 		writeInternalErr(w, "mainSessions", err)
@@ -4678,6 +4852,9 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.requireTaskObjTenant(w, r, t) {
 		return
 	}
 	if s.engine.IsDeleting(t.ID) {
@@ -5050,8 +5227,9 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		}
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-CSRF-Token")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(204)
 				return

@@ -62,9 +62,17 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, "pgListConversations", err)
 		return
 	}
+	p := principalFromRequest(r)
 	items := make([]conversationListItem, 0, len(cs))
 	s.chatMu.Lock()
 	for _, c := range cs {
+		if p != nil && !p.Unrestricted {
+			ownerMatch := p.UserID > 0 && c.UserID != nil && *c.UserID == p.UserID
+			companyMatch := p.AllowsCompanyPtr(c.CompanyID)
+			if !ownerMatch && !companyMatch {
+				continue
+			}
+		}
 		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
 	}
 	s.chatMu.Unlock()
@@ -81,6 +89,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
 		TargetGate   bool   `json:"target_gate"` // approval gate for asset targets, opt-in
+		CompanyID    *int64 `json:"company_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -117,7 +126,18 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
+	var userID *int64
+	if p := principalFromRequest(r); p != nil {
+		if p.UserID > 0 {
+			uid := p.UserID
+			userID = &uid
+		}
+		if req.CompanyID != nil && !p.AllowsCompany(*req.CompanyID) {
+			writeErr(w, http.StatusForbidden, "Forbidden: company_id outside user scope")
+			return
+		}
+	}
+	c, err := pg.CreateConversationOwned(req.AgentKey, title, req.LLMProfileID, req.TargetGate, userID, req.CompanyID)
 	if err != nil {
 		writeInternalErr(w, "pgCreateConversation", err)
 		return
@@ -168,6 +188,14 @@ func (s *Server) convByID(w http.ResponseWriter, r *http.Request) (*db.DB, *db.C
 	if c == nil {
 		writeErr(w, 404, "conversation not found")
 		return nil, nil, false
+	}
+	if p := principalFromRequest(r); p != nil && !p.Unrestricted {
+		ownerMatch := p.UserID > 0 && c.UserID != nil && *c.UserID == p.UserID
+		companyMatch := p.AllowsCompanyPtr(c.CompanyID)
+		if !ownerMatch && !companyMatch {
+			writeErr(w, http.StatusForbidden, "Forbidden: conversation outside user scope")
+			return nil, nil, false
+		}
 	}
 	return pg, c, true
 }

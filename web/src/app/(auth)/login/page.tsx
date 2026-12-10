@@ -20,7 +20,7 @@ import { initialLoginPageState, loginPageReducer } from "./_state/login-page.red
 export default function LoginPage() {
   const router = useRouter();
   const [state, dispatch] = useReducer(loginPageReducer, initialLoginPageState);
-  const { password, agreed } = state.form;
+  const { username, password, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
   const { checking, submitting: loading, error } = state.status;
   const termsBodyRef = useRef<HTMLDivElement>(null);
@@ -42,21 +42,35 @@ export default function LoginPage() {
   }, [termsOpen]);
 
   useEffect(() => {
-    // Already signed in — go straight to the main UI (static export has no middleware to do this redirect).
-    const token = auth.getToken();
-    if (token) {
-      // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
-      // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
-      auth.setToken(token);
+    // Probe active session cookie via /api/auth/me; fallback to /setup check if not initialized.
+    if (auth.getToken() || auth.getCurrentUser()) {
+      auth.setToken();
       window.location.replace("/function/tasks");
       return;
     }
     api
-      .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
+      .authMe()
+      .then((me) => {
+        auth.setCurrentUser({
+          id: String(me.id),
+          username: me.username,
+          name: me.display_name || me.name || me.username,
+          email: me.email ?? "",
+          role: me.role,
+          company_ids: me.company_ids ?? [],
+          unrestricted: me.unrestricted,
+        });
+        auth.setToken();
+        window.location.replace("/function/tasks");
       })
-      .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
+      .catch(() =>
+        api
+          .authStatus()
+          .then(({ initialized }) => {
+            if (!initialized) router.replace("/setup");
+          })
+          .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") })),
+      )
       .finally(() => dispatch({ type: "statusChecked" }));
   }, [router]);
 
@@ -68,8 +82,19 @@ export default function LoginPage() {
     }
     dispatch({ type: "submitStarted" });
     try {
-      const { token } = await api.login("ARTEX", password);
-      auth.setToken(token);
+      const res = await api.login(username.trim() || "ARTEX", password);
+      if (res.user) {
+        auth.setCurrentUser({
+          id: String(res.user.id),
+          username: res.user.username,
+          name: res.user.display_name || res.user.name || res.user.username,
+          email: res.user.email ?? "",
+          role: res.user.role,
+          company_ids: res.user.company_ids ?? [],
+          unrestricted: res.user.unrestricted,
+        });
+      }
+      auth.setToken();
       window.location.replace("/function/tasks");
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
@@ -122,7 +147,13 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+              <Input
+                id="username"
+                value={username}
+                onChange={(e) => dispatch({ type: "formChanged", patch: { username: e.target.value } })}
+                placeholder="ARTEX"
+                autoComplete="username"
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">{t("Password")}</Label>

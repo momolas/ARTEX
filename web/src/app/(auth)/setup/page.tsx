@@ -48,8 +48,19 @@ export default function SetupPage() {
     }
     dispatch({ type: "submitStarted" });
     try {
-      const { token } = await api.initPassword(password, setupToken.trim());
-      auth.setToken(token);
+      const res = await api.initPassword(password, setupToken.trim());
+      if (res.user) {
+        auth.setCurrentUser({
+          id: String(res.user.id),
+          username: res.user.username,
+          name: res.user.display_name || res.user.name || res.user.username,
+          email: res.user.email ?? "",
+          role: res.user.role,
+          company_ids: res.user.company_ids ?? [],
+          unrestricted: res.user.unrestricted,
+        });
+      }
+      auth.setToken();
       router.replace("/function/tasks");
     } catch (err) {
       dispatch({ type: "submitFailed", error: err instanceof Error ? err.message : t("Initialization failed") });

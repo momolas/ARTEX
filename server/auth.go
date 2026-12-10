@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -190,11 +189,13 @@ const (
 	jwtAudience = "artex-api"
 )
 
-// sessionClaims carries the password version the token was signed under.
+// sessionClaims carries the password version and user identity metadata.
 // Two changes in the same second get different versions, so a cutoff based on
 // the issued-at second cannot leave the older token valid.
 type sessionClaims struct {
-	Pwd int64 `json:"pwd"`
+	Pwd  int64  `json:"pwd"`
+	UID  int64  `json:"uid,omitempty"`
+	Role string `json:"role,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -203,15 +204,24 @@ type sessionClaims struct {
 // it, after creating that row. A token without a jti is refused here, so no
 // new token can skip the session row.
 func signSessionJWT(key []byte, version int64, jti string, exp time.Time) (string, error) {
+	return signSessionJWTForUser(key, 0, artexUsername, db.UserRoleAdmin, version, jti, exp)
+}
+
+func signSessionJWTForUser(key []byte, uid int64, username, role string, version int64, jti string, exp time.Time) (string, error) {
 	if jti == "" {
 		return "", errors.New("session token without a session id")
 	}
+	if username == "" {
+		username = artexUsername
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
-		Pwd: version,
+		Pwd:  version,
+		UID:  uid,
+		Role: role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
-			Subject:   artexUsername,
+			Subject:   username,
 			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -541,9 +551,7 @@ func newSessionID() (string, error) {
 }
 
 // issueSession creates a session row for the ARTEX user and returns a token
-// that carries its id. The row expires with the token. Expired rows are
-// deleted here too: login is rare and rate limited, so this keeps the table
-// small without a background job; a failed delete is logged and login goes on.
+// that carries its id. The row expires with the token.
 func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
@@ -556,6 +564,17 @@ func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
 	if u == nil {
 		return "", errors.New("user ARTEX is missing (migration 0029 seeds it)")
 	}
+	return s.issueSessionForUser(r, u, version)
+}
+
+func (s *Server) issueSessionForUser(r *http.Request, u *db.User, version int64) (string, error) {
+	store := s.sessionStore()
+	if store == nil {
+		return "", errNoSessionStore
+	}
+	if u == nil {
+		return "", errors.New("user is required")
+	}
 	if u.DisabledAt != nil {
 		return "", errAccountDisabled
 	}
@@ -566,18 +585,24 @@ func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	role := u.Role
+	if role == "" {
+		if u.IsBreakGlass || strings.EqualFold(u.Username, artexUsername) {
+			role = db.UserRoleAdmin
+		} else {
+			role = db.UserRoleOperator
+		}
+	}
 	// NumericDate keeps whole seconds; the row gets the same instant.
 	exp := time.Now().Add(jwtTTL).Truncate(time.Second)
 	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
-		// db.ErrUserDisabled covers a missing user too; the user was read
-		// just above, so here it means disabled (or deleted) since then.
 		if errors.Is(err, db.ErrUserDisabled) {
 			return "", errAccountDisabled
 		}
 		return "", err
 	}
-	// The only call of signSessionJWT: the row exists before the token.
-	return signSessionJWT(s.jwtKey, version, jti, exp)
+	// The only call of signSessionJWTForUser: the row exists before the token.
+	return signSessionJWTForUser(s.jwtKey, u.ID, u.Username, role, version, jti, exp)
 }
 
 var errAccountDisabled = errors.New("account is disabled")
@@ -650,28 +675,25 @@ func requestClaims(r *http.Request) *sessionClaims {
 	return c
 }
 
-// approver is who a human decision is recorded for: the subject of the
-// request's session token. It uses the claims requireAuth validated, so the
-// decision is recorded for the session that was let in, without a second
-// check that a concurrent logout could fail. Without them (a handler called
-// directly) it checks the token itself.
+// approver is who a human decision is recorded for: the username of the
+// authenticated principal. It checks the principal/claims requireAuth validated
+// first, avoiding redundant DB checks under concurrent logout.
 func (s *Server) approver(r *http.Request) string {
+	if p := principalFromRequest(r); p != nil {
+		return p.Username
+	}
 	if c := requestClaims(r); c != nil {
 		return c.Subject
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	p, _ := s.authenticateRequest(r)
+	if p == nil {
 		return ""
 	}
-	return jwtSubject(tok, s.jwtKey)
+	return p.Username
 }
 
-// extractToken reads the JWT from Authorization: Bearer only. URLs must never
-// carry reusable session credentials, including for SSE. A cookie is never a
-// session either: the browser attaches cookies to requests a foreign page makes,
-// while a bearer token is put there by the caller. The console sends the bearer
-// header on every API call; its artex_token cookie only tells the Next.js
-// route guard (web/src/proxy.ts) that a login happened.
+// extractToken reads Authorization: Bearer only (JWT or PAT). URL query
+// parameters and route-guard cookies are never treated as session credentials.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -734,32 +756,63 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
-// the bearer token (extractToken), so a foreign page cannot act with the
-// operator's session through a cookie the browser attaches on its own.
+func isPublicAuthExempt(p string) bool {
+	if p == "/api/health" || p == "/api/ready" {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/auth/") {
+		if p == "/api/auth/me" || p == "/api/auth/tokens" || strings.HasPrefix(p, "/api/auth/tokens/") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// requireAuth wraps h with dual-mode authentication (Authorization: Bearer
+// JWT/PAT, or HttpOnly artex_session cookie + CSRF validation on mutating
+// requests). Public routes and self-checking auth endpoints are exempt from
+// failing here, though valid credentials still populate context when present.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+		if isPublicAuthExempt(r.URL.Path) {
+			if principal, err := s.authenticateRequest(r); err == nil && principal != nil {
+				r = r.WithContext(withPrincipal(r.Context(), principal))
+			}
 			h.ServeHTTP(w, r)
 			return
 		}
-		tok := extractToken(r)
+		tok, src := extractRequestCredential(r)
 		if tok == "" {
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
-		claims, err := s.checkSession(tok)
+		var (
+			principal *AuthPrincipal
+			err       error
+		)
+		if src == "bearer" && strings.HasPrefix(tok, patPrefix) {
+			principal, err = s.authenticatePAT(tok)
+		} else {
+			var claims *sessionClaims
+			claims, err = s.checkSession(tok)
+			if err == nil && claims != nil {
+				principal, err = s.principalFromClaims(claims, src)
+			}
+		}
 		if err != nil {
 			writeErr(w, 503, errDataSourceUnavailable)
 			return
 		}
-		if claims == nil {
+		if principal == nil {
 			writeErr(w, 401, "token is invalid or expired")
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionClaimsKey{}, claims)))
+		if src == "cookie" && isMutatingMethod(r.Method) && !s.csrfValid(r) {
+			writeErr(w, 403, "CSRF validation failed")
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 	})
 }
 
@@ -924,6 +977,11 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "Password is already set")
 		return
 	}
+	var artexUser *db.User
+	if u, uerr := pg.GetUserByUsername(artexUsername); uerr == nil && u != nil {
+		_, _ = pg.SetUserPassword(u.ID, string(hash))
+		artexUser = u
+	}
 	s.setupMu.Lock()
 	s.setupToken = ""
 	s.setupMu.Unlock()
@@ -934,22 +992,47 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		issueSessionFailed(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": tok})
+	csrfTok, err := generateRandomHex(32)
+	if err != nil {
+		writeInternalErr(w, "generate csrf token", err)
+		return
+	}
+	s.setAuthCookies(w, r, tok, csrfTok)
+	userInfo := map[string]any{
+		"id":       1,
+		"username": artexUsername,
+		"name":     artexUsername,
+		"role":     db.UserRoleAdmin,
+	}
+	if artexUser != nil {
+		userInfo["id"] = artexUser.ID
+		userInfo["username"] = artexUser.Username
+		if artexUser.DisplayName != "" {
+			userInfo["name"] = artexUser.DisplayName
+		}
+	}
+	writeJSON(w, 200, map[string]any{"token": tok, "csrf_token": csrfTok, "user": userInfo})
 }
 
-// POST /api/auth/change-password — changes the admin password. Requires a valid
-// token (this route is under /api/auth/* which requireAuth exempts, so the token
-// is validated here) AND the current password.
+// POST /api/auth/change-password — changes the caller's password. Requires a
+// valid Bearer token or session cookie (+ CSRF header on cookie) AND the
+// current password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	if claims, err := s.checkSession(extractToken(r)); err != nil {
+	principal, err := s.authenticateRequest(r)
+	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
-	} else if claims == nil {
+	}
+	if principal == nil || principal.AuthMethod == "bearer_pat" {
 		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	if principal.AuthMethod == "cookie" && !s.csrfValid(r) {
+		writeErr(w, 403, "CSRF validation failed")
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
@@ -974,16 +1057,31 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, msg)
 		return
 	}
-	hash, ok, err := pg.GetSetting(s.passwordHashKey())
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
+
+	var u *db.User
+	if store := s.rbacStore(); store != nil {
+		if principal.UserID > 0 {
+			u, _ = store.GetUserByID(principal.UserID)
+		} else if principal.Username != "" {
+			u, _ = store.GetUserByUsername(principal.Username)
+		}
 	}
-	if !ok || hash == "" {
-		writeErr(w, 403, "Password not initialized; set a password first")
-		return
+	var curHash string
+	if u != nil && u.PasswordHash != "" {
+		curHash = u.PasswordHash
+	} else {
+		var ok bool
+		curHash, ok, err = pg.GetSetting(s.passwordHashKey())
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if !ok || curHash == "" {
+			writeErr(w, 403, "Password not initialized; set a password first")
+			return
+		}
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
+	if err := bcrypt.CompareHashAndPassword([]byte(curHash), []byte(req.OldPassword)); err != nil {
 		// 403, not 401: the frontend treats any 401 as an expired session and
 		// redirects to /login. A wrong current password is a failed re-check on
 		// a valid session, like authInit's bad setup token.
@@ -995,45 +1093,57 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "Password encryption failed")
 		return
 	}
-	// Hash and version commit together, and every session of the user is
-	// revoked in the same transaction. A failed write returns 500 and leaves
-	// the previous session valid. This response has no replacement token.
-	version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey(), artexUsername)
-	if err != nil {
-		log.Printf("[auth] saving the password failed: %v", err)
-		writeErr(w, 500, "Save failed")
-		return
+	isBreakGlass := principal.Username == "" || strings.EqualFold(principal.Username, artexUsername) || (u != nil && u.IsBreakGlass)
+	if u != nil {
+		if _, err := pg.SetUserPassword(u.ID, string(newHash)); err != nil {
+			log.Printf("[auth] saving user password failed: %v", err)
+			writeErr(w, 500, "Save failed")
+			return
+		}
+	}
+	if isBreakGlass {
+		version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey(), artexUsername)
+		if err != nil {
+			log.Printf("[auth] saving the password failed: %v", err)
+			writeErr(w, 500, "Save failed")
+			return
+		}
+		s.applyPasswordVersion(version)
+	}
+	if u != nil {
+		_, _ = pg.RevokeUserSessions(u.ID)
 	}
 	s.passwordChangeReset(r)
-	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
+	s.clearAuthCookies(w, r)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// POST /api/auth/logout — revokes the session of the request's token and
-// answers 204. requireAuth exempts /api/auth/*, so the token is checked here:
-// an invalid one gets 401. A token issued before session rows has no jti and
-// nothing to revoke; it gets 204 too and stays valid until it expires
-// (legacyTokenOK).
+// POST /api/auth/logout — revokes the session of the request's credential and
+// answers 204. Supports both Bearer tokens and HttpOnly session cookies (+ CSRF).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.checkSession(extractToken(r))
+	principal, err := s.authenticateRequest(r)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if claims == nil {
+	if principal == nil {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	if claims.ID != "" {
-		// checkSession found a store, so sessionStore is not nil here.
-		if _, err := s.sessionStore().RevokeSession(claims.ID); err != nil {
+	if principal.AuthMethod == "cookie" && !s.csrfValid(r) {
+		writeErr(w, 403, "CSRF validation failed")
+		return
+	}
+	if principal.SessionID != "" {
+		if _, err := s.sessionStore().RevokeSession(principal.SessionID); err != nil {
 			logSessionStoreError("revoking a session", err)
 			writeErr(w, 503, errDataSourceUnavailable)
 			return
 		}
-		s.sessCache.revoked(claims.ID)
+		s.sessCache.revoked(principal.SessionID)
 	}
+	s.clearAuthCookies(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1045,8 +1155,8 @@ func (s *Server) passwordChangeWait(r *http.Request) time.Duration {
 		return 0
 	}
 	ip := clientIP(r, s.trustedProxies)
-	tok := pwdLimitTokenPrefix + extractToken(r)
-	return max(s.pwdLimit.allow(ip), s.pwdLimit.allow(tok))
+	tok, _ := extractRequestCredential(r)
+	return max(s.pwdLimit.allow(ip), s.pwdLimit.allow(pwdLimitTokenPrefix+tok))
 }
 
 func (s *Server) passwordChangeReset(r *http.Request) {
@@ -1054,10 +1164,11 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 		return
 	}
 	s.pwdLimit.reset(clientIP(r, s.trustedProxies))
-	s.pwdLimit.reset(pwdLimitTokenPrefix + extractToken(r))
+	tok, _ := extractRequestCredential(r)
+	s.pwdLimit.reset(pwdLimitTokenPrefix + tok)
 }
 
-// POST /api/auth/login — validates username/password and returns a JWT.
+// POST /api/auth/login — validates username/password and issues HttpOnly cookie + CSRF + JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -1067,9 +1178,8 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // login is authLogin past the data-source check; getSetting is pg.GetSetting,
-// a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
+// a parameter so tests can run it without PostgreSQL. Supports any enabled local
+// user in `users` (falling back to settings auth.password_hash for ARTEX).
 func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(string) (string, bool, error)) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
@@ -1086,14 +1196,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
-	if req.Username != artexUsername {
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
 	// The version is read before the hash. A password change that commits
-	// after the hash read also applies a new version, so a login that
-	// matched the old password gets a token at the old version, which is
-	// rejected, and never one at the new version.
+	// after the hash read also applies a new version.
 	if s.pwdState.Load() == pwdUnreadable {
 		s.loadPasswordVersion()
 	}
@@ -1102,13 +1211,44 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		return
 	}
 	version := s.pwdVersion.Load()
-	hash, ok, err := getSetting(s.passwordHashKey())
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
+
+	var u *db.User
+	if store := s.sessionStore(); store != nil {
+		var err error
+		u, err = store.GetUserByUsername(username)
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if u != nil && !strings.EqualFold(u.Username, username) {
+			u = nil
+		}
 	}
-	if !ok || hash == "" {
-		writeErr(w, 403, "Password not initialized; set a password first")
+
+	var hash string
+	isArtex := strings.EqualFold(username, artexUsername)
+	if u != nil {
+		if u.Source != "" && u.Source != db.UserSourceLocal {
+			writeErr(w, 401, "Incorrect username or password")
+			return
+		}
+		hash = u.PasswordHash
+	}
+	if hash == "" && isArtex {
+		var ok bool
+		var err error
+		hash, ok, err = getSetting(s.passwordHashKey())
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if !ok || hash == "" {
+			writeErr(w, 403, "Password not initialized; set a password first")
+			return
+		}
+	}
+	if hash == "" {
+		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
@@ -1116,10 +1256,50 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		return
 	}
 	s.loginLimit.reset(ip)
-	tok, err := s.issueSession(r, version)
+
+	var tok string
+	var err error
+	if u != nil {
+		tok, err = s.issueSessionForUser(r, u, version)
+	} else {
+		tok, err = s.issueSession(r, version)
+	}
 	if err != nil {
 		issueSessionFailed(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": tok})
+	if u != nil {
+		if rstore := s.rbacStore(); rstore != nil {
+			_ = rstore.TouchUserLastLogin(u.ID)
+		}
+	}
+	csrfTok, err := generateRandomHex(32)
+	if err != nil {
+		writeInternalErr(w, "generate csrf token", err)
+		return
+	}
+	s.setAuthCookies(w, r, tok, csrfTok)
+	role := db.UserRoleAdmin
+	displayName := username
+	var uid int64 = 1
+	if u != nil {
+		uid = u.ID
+		username = u.Username
+		if u.DisplayName != "" {
+			displayName = u.DisplayName
+		}
+		if u.Role != "" {
+			role = u.Role
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"token":      tok,
+		"csrf_token": csrfTok,
+		"user": map[string]any{
+			"id":       uid,
+			"username": username,
+			"name":     displayName,
+			"role":     role,
+		},
+	})
 }

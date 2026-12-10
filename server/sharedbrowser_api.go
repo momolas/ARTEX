@@ -23,11 +23,11 @@ import (
 // All of them sit behind requireAuth like every other /api route.
 
 func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
-	s.handle(mux, "GET /api/browser/status", perm.Authenticated, s.browserStatus)
-	s.handle(mux, "GET /api/browser/stream", perm.Authenticated, s.browserStream)
-	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
-	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
-	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
+	s.handle(mux, "GET /api/browser/status", perm.Read, s.browserStatus)
+	s.handle(mux, "GET /api/browser/stream", perm.Read, s.browserStream)
+	s.handle(mux, "POST /api/browser/start", perm.Admin, s.browserStart)
+	s.handle(mux, "POST /api/browser/control", perm.Admin, s.browserControl)
+	s.handle(mux, "POST /api/browser/input", perm.Admin, s.browserInput)
 }
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
@@ -150,8 +150,8 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	tok, src := extractRequestCredential(r)
+	if !s.credentialLive(tok, src) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
 	}
@@ -178,7 +178,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 			return
 		case ev := <-ch:
 			if time.Since(lastCheck) >= 5*time.Second {
-				if !s.sessionOK(tok) {
+				if !s.credentialLive(tok, src) {
 					return
 				}
 				lastCheck = time.Now()
@@ -186,7 +186,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.credentialLive(tok, src) {
 				return
 			}
 			lastCheck = time.Now()

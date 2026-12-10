@@ -49,7 +49,7 @@ func TestSSEBearerPreflight(t *testing.T) {
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "http://example.com" {
 		t.Fatalf("same-origin ACAO=%q, want http://example.com", got)
 	}
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID" {
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID, X-CSRF-Token" {
 		t.Fatalf("SSE credential/cursor headers not allowed: %q", got)
 	}
 

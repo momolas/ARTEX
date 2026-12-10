@@ -5,7 +5,8 @@ import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { auth } from "@/lib/auth";
+import { api } from "@/lib/api";
+import { auth, clearSession } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -29,20 +30,36 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // Client-side auth gate — replaces the Next proxy/middleware that static export
-  // disables. No token → bounce to /login; render nothing until confirmed so no
-  // protected UI (or its API calls) flashes for a logged-out visitor.
+  // Client-side auth gate backed by HttpOnly session cookie verification via /api/auth/me.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
-    if (auth.getToken()) {
+    let cancelled = false;
+    if (auth.getToken() || auth.getCurrentUser()) {
       setAuthed(true);
-    } else {
-      // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
-      // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
-      // in an infinite redirect → blank screen (triggered when cookie and localStorage disagree).
-      auth.clearToken();
-      window.location.href = "/login";
+      return;
     }
+    api
+      .authMe()
+      .then((me) => {
+        if (cancelled) return;
+        auth.setCurrentUser({
+          id: String(me.id),
+          username: me.username,
+          name: me.display_name || me.name || me.username,
+          email: me.email ?? "",
+          role: me.role,
+          company_ids: me.company_ids ?? [],
+          unrestricted: me.unrestricted,
+        });
+        auth.setToken();
+        setAuthed(true);
+      })
+      .catch(() => {
+        if (!cancelled) clearSession();
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";

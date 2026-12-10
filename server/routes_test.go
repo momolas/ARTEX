@@ -42,7 +42,7 @@ func TestEveryRouteHasPermission(t *testing.T) {
 		switch p {
 		case perm.Public:
 			public = append(public, pattern)
-		case perm.Authenticated:
+		case perm.Read, perm.Write, perm.Admin:
 		default:
 			t.Errorf("%s: unknown permission %v", pattern, p)
 		}
@@ -139,7 +139,7 @@ func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
 	h := s.Handler()
 	wildcard := regexp.MustCompile(`\{[^}]*\}`)
 	for pattern, p := range s.apiRoutes().perms {
-		if p != perm.Authenticated {
+		if p == perm.Public {
 			continue
 		}
 		method, path, _ := strings.Cut(pattern, " ")
@@ -163,7 +163,7 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := newAPIMux()
-	s.handle(mux, "GET /api/tagged", perm.Authenticated, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	s.handle(mux, "GET /api/tagged", perm.Read, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	s.handle(mux, "GET /api/auth/open", perm.Public, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	reached := false
 	mux.HandleFunc("GET /api/untagged/{id}", func(w http.ResponseWriter, _ *http.Request) {
@@ -175,7 +175,7 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 		w.WriteHeader(204)
 	})
 	wildcardReached := false
-	s.handle(mux, "GET /api/{kind}/items/list", perm.Authenticated, func(w http.ResponseWriter, _ *http.Request) {
+	s.handle(mux, "GET /api/{kind}/items/list", perm.Read, func(w http.ResponseWriter, _ *http.Request) {
 		wildcardReached = true
 		w.WriteHeader(204)
 	})

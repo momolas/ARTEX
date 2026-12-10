@@ -44,10 +44,16 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 	}
 }
 
+func findingFilterFromRequest(r *http.Request) db.FindingFilter {
+	f := findingFilterFromQuery(r.URL.Query())
+	f.AllowedCompanyIDs = TenantFilterFromRequest(r)
+	return f
+}
+
 // findingAssetTree serves the "by asset" view's left-hand tree: every asset that
 // carries at least one matching finding, plus the ancestors needed to place it.
 func (s *Server) findingAssetTree(w http.ResponseWriter, r *http.Request) {
-	tree, err := s.m.pg.BuildFindingAssetTree(findingFilterFromQuery(r.URL.Query()))
+	tree, err := s.m.pg.BuildFindingAssetTree(findingFilterFromRequest(r))
 	if err != nil {
 		writeInternalErr(w, "findingAssetTree", err)
 		return
@@ -63,7 +69,7 @@ func (s *Server) findingGroups(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := findingPaginationParam(q.Get("page"), 1, 0)
 	limit := findingPaginationParam(q.Get("limit"), 10, 100)
-	groups, total, findingTotal, err := s.m.pg.ListFindingGroups(findingFilterFromQuery(q), page, limit)
+	groups, total, findingTotal, err := s.m.pg.ListFindingGroups(findingFilterFromRequest(r), page, limit)
 	if err != nil {
 		writeInternalErr(w, "findingGroups", err)
 		return
@@ -97,6 +103,9 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
 		writeErr(w, 400, "bad finding id")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)

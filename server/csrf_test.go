@@ -86,6 +86,61 @@ func TestCookieIsNeverASession(t *testing.T) {
 	}
 }
 
+// HttpOnly artex_session cookies authenticate GET reads, require matching
+// artex_csrf + X-CSRF-Token (and matching Origin when sent) on mutating methods,
+// never fall back from an invalid Bearer token, and never accept the route-guard
+// artex_token cookie.
+func TestHttpOnlySessionCookieAndCSRF(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(204)
+	}))
+
+	makeReq := func(method, urlStr string, sessionCookie, csrfCookie, csrfHeader, origin, bearer string) *http.Request {
+		r := httptest.NewRequest(method, urlStr, nil)
+		if sessionCookie != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionCookie})
+		}
+		if csrfCookie != "" {
+			r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrfCookie})
+		}
+		if csrfHeader != "" {
+			r.Header.Set(csrfHeaderName, csrfHeader)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		return r
+	}
+
+	cases := []struct {
+		name string
+		req  *http.Request
+		want int
+	}{
+		{"session cookie GET ok without CSRF", makeReq("GET", "/api/mcp", tok, "", "", "", ""), 204},
+		{"session cookie POST without CSRF denied 403", makeReq("POST", "/api/mcp", tok, "", "", "http://example.com", ""), 403},
+		{"session cookie POST mismatched CSRF denied 403", makeReq("POST", "/api/mcp", tok, "csrf-a", "csrf-b", "http://example.com", ""), 403},
+		{"session cookie POST foreign Origin denied 403", makeReq("POST", "/api/mcp", tok, "csrf-a", "csrf-a", "https://evil.example", ""), 403},
+		{"session cookie DELETE matching CSRF & Origin ok", makeReq("DELETE", "/api/mcp", tok, "csrf-a", "csrf-a", "http://example.com", ""), 204},
+		{"invalid bearer does not fall back to session cookie", makeReq("GET", "/api/mcp", tok, "", "", "", "bad-token"), 401},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, tc.req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: status=%d, want %d", tc.name, rec.Code, tc.want)
+		}
+	}
+}
+
 // The same rule through the real mux: a foreign page must not be able to add
 // an MCP server (POST /api/mcp) or change the admin password
 // (POST /api/auth/change-password, which validates the session itself) with

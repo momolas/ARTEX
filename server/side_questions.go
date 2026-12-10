@@ -273,8 +273,15 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 
 func (s *Server) registerSideRoutes(mux *apiMux) {
 	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}} {
-		for _, method := range []string{"GET", "POST", "DELETE"} {
-			s.handle(mux, method+" "+route.path+"/side-questions", perm.Authenticated, func(w http.ResponseWriter, r *http.Request) {
+		for _, spec := range []struct {
+			method string
+			p      perm.Perm
+		}{
+			{"GET", perm.Read},
+			{"POST", perm.Write},
+			{"DELETE", perm.Write},
+		} {
+			s.handle(mux, spec.method+" "+route.path+"/side-questions", spec.p, func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
 				if ok {
 					s.handleSideQuestions(w, r, p)
@@ -282,8 +289,8 @@ func (s *Server) registerSideRoutes(mux *apiMux) {
 			})
 		}
 	}
-	s.handle(mux, "GET /api/side-questions/{requestID}/events", perm.Authenticated, s.sideEvents)
-	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Authenticated, s.cancelSideRequest)
+	s.handle(mux, "GET /api/side-questions/{requestID}/events", perm.Read, s.sideEvents)
+	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Write, s.cancelSideRequest)
 }
 
 func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {
@@ -527,8 +534,8 @@ func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	tok, src := extractRequestCredential(r)
+	if !s.credentialLive(tok, src) {
 		writeErr(w, 401, "token is invalid or expired")
 		return
 	}
@@ -556,7 +563,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !s.credentialLive(tok, src) {
 			return
 		}
 		e := first

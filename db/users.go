@@ -25,6 +25,22 @@ const (
 	UserSourceSCIM  = "scim"
 )
 
+// User roles: the only values the users.role CHECK allows.
+const (
+	UserRoleAdmin    = "admin"
+	UserRoleOperator = "operator"
+	UserRoleViewer   = "viewer"
+)
+
+// ValidUserRole reports whether role is one of the allowed RBAC roles.
+func ValidUserRole(role string) bool {
+	switch role {
+	case UserRoleAdmin, UserRoleOperator, UserRoleViewer:
+		return true
+	}
+	return false
+}
+
 var (
 	ErrUsernameTaken   = errors.New("a user with this username already exists")
 	ErrIdentityLinked  = errors.New("this identity is already linked to a user")
@@ -86,6 +102,7 @@ type User struct {
 	Email        *string    `json:"email,omitempty"`
 	PasswordHash string     `json:"-"`
 	Source       string     `json:"source"`
+	Role         string     `json:"role"`
 	IsBreakGlass bool       `json:"is_break_glass"`
 	DisabledAt   *time.Time `json:"disabled_at,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
@@ -94,22 +111,23 @@ type User struct {
 }
 
 // NewUser holds the fields CreateUser writes. An empty PasswordHash stores
-// NULL; an empty Source means local. The break-glass flag is set only by the
-// migration seed, never through this API.
+// NULL; an empty Source means local; an empty Role defaults to operator.
+// The break-glass flag is set only by the migration seed, never through this API.
 type NewUser struct {
 	Username     string
 	DisplayName  string
 	Email        *string
 	PasswordHash string
 	Source       string
+	Role         string
 }
 
-const userCols = `id, username, display_name, email, COALESCE(password_hash, ''), source, is_break_glass, disabled_at, created_at, updated_at, last_login_at`
+const userCols = `id, username, display_name, email, COALESCE(password_hash, ''), source, role, is_break_glass, disabled_at, created_at, updated_at, last_login_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Source,
-		&u.IsBreakGlass, &u.DisabledAt, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
+		&u.Role, &u.IsBreakGlass, &u.DisabledAt, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
 		return nil, err
 	}
 	return &u, nil
@@ -148,12 +166,19 @@ func (d *DB) CreateUser(n NewUser) (*User, error) {
 	if source == "" {
 		source = UserSourceLocal
 	}
+	role := n.Role
+	if role == "" {
+		role = UserRoleOperator
+	}
+	if !ValidUserRole(role) {
+		return nil, fmt.Errorf("%w: invalid role %q", ErrUserInvalid, role)
+	}
 	if n.PasswordHash != "" && source != UserSourceLocal {
 		return nil, fmt.Errorf("%w: only a local user can have a password", ErrUserInvalid)
 	}
-	u, err := scanUser(d.QueryRow(`INSERT INTO users (username, display_name, email, password_hash, source)
-VALUES ($1, $2, $3, NULLIF($4, ''), $5)
-RETURNING `+userCols, username, n.DisplayName, n.Email, n.PasswordHash, source))
+	u, err := scanUser(d.QueryRow(`INSERT INTO users (username, display_name, email, password_hash, source, role)
+VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)
+RETURNING `+userCols, username, n.DisplayName, n.Email, n.PasswordHash, source, role))
 	if userUniqueViolation(err, "uq_users_username_lower") {
 		return nil, ErrUsernameTaken
 	}
@@ -370,4 +395,133 @@ func (d *DB) DeleteExpiredSessions() (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ListUsers returns every user ordered by id ascending.
+func (d *DB) ListUsers() ([]User, error) {
+	rows, err := d.Query(`SELECT ` + userCols + ` FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
+// UpdateUser updates mutable user attributes. Refuses demoting the last
+// enabled break-glass admin. Empty role leaves the current role unchanged.
+func (d *DB) UpdateUser(id int64, displayName string, email *string, role string) (*User, error) {
+	if role != "" && !ValidUserRole(role) {
+		return nil, fmt.Errorf("%w: invalid role %q", ErrUserInvalid, role)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	var curRole string
+	var isBG bool
+	if err := tx.QueryRow(`SELECT role, is_break_glass FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&curRole, &isBG); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if role == "" {
+		role = curRole
+	}
+	if isBG && role != UserRoleAdmin {
+		var otherEnabledBGAdmin int
+		if err := tx.QueryRow(`SELECT count(*) FROM users WHERE is_break_glass AND disabled_at IS NULL AND role='admin' AND id<>$1`, id).Scan(&otherEnabledBGAdmin); err != nil {
+			return nil, err
+		}
+		if otherEnabledBGAdmin == 0 {
+			return nil, ErrLastBreakGlass
+		}
+	}
+	u, err := scanUser(tx.QueryRow(`UPDATE users SET display_name=$2, email=$3, role=$4, updated_at=now() WHERE id=$1 RETURNING `+userCols,
+		id, displayName, email, role))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// EnableUser clears disabled_at on an existing user. ok is false when not found.
+func (d *DB) EnableUser(id int64) (ok bool, err error) {
+	res, err := d.Exec(`UPDATE users SET disabled_at=NULL, updated_at=now() WHERE id=$1`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// TouchUserLastLogin updates last_login_at for id.
+func (d *DB) TouchUserLastLogin(id int64) error {
+	_, err := d.Exec(`UPDATE users SET last_login_at=now() WHERE id=$1`, id)
+	return err
+}
+
+// GetUserCompanyIDs returns the company IDs bound to userID, sorted ascending.
+func (d *DB) GetUserCompanyIDs(userID int64) ([]int64, error) {
+	rows, err := d.Query(`SELECT company_id FROM user_companies WHERE user_id=$1 ORDER BY company_id ASC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var cid int64
+		if err := rows.Scan(&cid); err != nil {
+			return nil, err
+		}
+		ids = append(ids, cid)
+	}
+	return ids, rows.Err()
+}
+
+// SetUserCompanies replaces the full company membership set for userID.
+func (d *DB) SetUserCompanies(userID int64, companyIDs []int64) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)`, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrUserDisabled
+	}
+	if _, err := tx.Exec(`DELETE FROM user_companies WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	seen := make(map[int64]struct{}, len(companyIDs))
+	for _, cid := range companyIDs {
+		if cid <= 0 {
+			return fmt.Errorf("%w: invalid company id %d", ErrUserInvalid, cid)
+		}
+		if _, ok := seen[cid]; ok {
+			continue
+		}
+		seen[cid] = struct{}{}
+		if _, err := tx.Exec(`INSERT INTO user_companies (user_id, company_id) VALUES ($1, $2)`, userID, cid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

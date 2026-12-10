@@ -41,6 +41,9 @@ func (s *Server) listFindingRetests(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad finding id")
 		return
 	}
+	if !s.requireFindingTenant(w, r, id) {
+		return
+	}
 	f, err := pg.GetFinding(id)
 	if err != nil {
 		writeInternalErr(w, "listFindingRetests", err)
@@ -48,6 +51,9 @@ func (s *Server) listFindingRetests(w http.ResponseWriter, r *http.Request) {
 	}
 	if f == nil {
 		writeErr(w, 404, "finding not found")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	items, err := pg.ListFindingRetests(id)
@@ -68,6 +74,9 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad finding id")
 		return
 	}
+	if !s.requireFindingTenant(w, r, id) {
+		return
+	}
 	var req struct {
 		Notes string `json:"notes"`
 	}
@@ -86,6 +95,9 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 	}
 	if f == nil {
 		writeErr(w, 404, "finding not found")
+		return
+	}
+	if !s.requireFindingTenant(w, r, id) {
 		return
 	}
 	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)

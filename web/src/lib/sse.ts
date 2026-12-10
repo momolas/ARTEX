@@ -111,10 +111,11 @@ export class SSEStream extends EventTarget {
       const token = this.getToken();
       if (token) headers.Authorization = `Bearer ${token}`;
       if (this.lastEventID) headers["Last-Event-ID"] = this.lastEventID;
+      const isDevLoopback = !token && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+/i.test(this.url);
       const response = await fetch(this.url, {
         headers,
         signal: this.controller.signal,
-        credentials: "same-origin",
+        credentials: isDevLoopback ? "include" : "same-origin",
         cache: "no-store",
         redirect: "error",
       });

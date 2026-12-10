@@ -1231,6 +1231,55 @@ func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
 	return scanTypeCounts(rows)
 }
 
+// QueryByCompanies returns assets belonging to any company in companyIDs.
+func (s *AssetStore) QueryByCompanies(companyIDs []int64, typ string, limit, offset int) ([]*Asset, error) {
+	if len(companyIDs) == 0 {
+		return []*Asset{}, nil
+	}
+	q := assetSelectCols + ` WHERE company_id = ANY($1::bigint[])`
+	args := []any{formatBigintArray(companyIDs)}
+	if typ != "" {
+		args = append(args, typ)
+		q += fmt.Sprintf(` AND type = $%d`, len(args))
+	}
+	q += pageClause(&args, limit, offset)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
+}
+
+// CountByCompanies returns the count of assets belonging to any company in companyIDs.
+func (s *AssetStore) CountByCompanies(companyIDs []int64, typ string) (int, error) {
+	if len(companyIDs) == 0 {
+		return 0, nil
+	}
+	q := `SELECT count(*) FROM assets WHERE company_id = ANY($1::bigint[])`
+	args := []any{formatBigintArray(companyIDs)}
+	if typ != "" {
+		args = append(args, typ)
+		q += fmt.Sprintf(` AND type = $%d`, len(args))
+	}
+	var n int
+	err := s.db.QueryRow(q, args...).Scan(&n)
+	return n, err
+}
+
+// CountsByTypeForCompanies returns per-type asset counts across companyIDs.
+func (s *AssetStore) CountsByTypeForCompanies(companyIDs []int64) (map[string]int, error) {
+	if len(companyIDs) == 0 {
+		return map[string]int{}, nil
+	}
+	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE company_id = ANY($1::bigint[]) GROUP BY type`, formatBigintArray(companyIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTypeCounts(rows)
+}
+
 // DeleteByTaskID removes assets owned only by taskID and detaches taskID from
 // assets shared with other tasks. Full task deletion uses the coordinated
 // transaction in DeleteTaskCascadePrepared; this method remains for callers

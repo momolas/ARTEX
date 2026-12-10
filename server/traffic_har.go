@@ -73,6 +73,13 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pq := parseTrafficPageQuery(r.URL.Query())
+	if hosts, restrict, err := s.allowedTrafficHostsForPrincipal(r); err != nil {
+		writeInternalErr(w, "exportTrafficHAR", err)
+		return
+	} else if restrict {
+		pq.Hosts = hosts
+		pq.MatchNone = len(hosts) == 0
+	}
 	doc, meta, err := tr.ExportHAR(pq, traffic.HARExportOptions{CreatorVersion: BuildVersion})
 	if err != nil {
 		writeInternalErr(w, "exportTrafficHAR", err)

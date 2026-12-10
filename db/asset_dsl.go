@@ -526,6 +526,18 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 // CountDSLForCompany is CountDSL narrowed to one company's assets (companyID > 0).
 // The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
 func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64) (int, error) {
+	var allowed []int64
+	if companyID > 0 {
+		allowed = []int64{companyID}
+	}
+	return s.CountDSLForAllowedCompanies(dsl, typ, taskID, allowed, companyID > 0)
+}
+
+// CountDSLForAllowedCompanies executes a DSL count restricted to allowed companies when restrict is true.
+func (s *AssetStore) CountDSLForAllowedCompanies(dsl, typ string, taskID int64, allowed []int64, restrict bool) (int, error) {
+	if restrict && len(allowed) == 0 {
+		return 0, nil
+	}
 	node, err := ParseDSL(dsl)
 	if err != nil {
 		return 0, err
@@ -542,9 +554,9 @@ func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64
 		args = append(args, taskID)
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
 	}
-	if companyID > 0 {
-		args = append(args, companyID)
-		where += fmt.Sprintf(" AND company_id = $%d", len(args))
+	if restrict {
+		args = append(args, formatBigintArray(allowed))
+		where += fmt.Sprintf(" AND company_id = ANY($%d::bigint[])", len(args))
 	}
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
@@ -562,6 +574,18 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 // QueryDSLForCompany is QueryDSL narrowed to one company's assets (companyID > 0).
 // The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
 func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64, limit, offset int) ([]*Asset, error) {
+	var allowed []int64
+	if companyID > 0 {
+		allowed = []int64{companyID}
+	}
+	return s.QueryDSLForAllowedCompanies(dsl, typ, taskID, allowed, companyID > 0, limit, offset)
+}
+
+// QueryDSLForAllowedCompanies executes QueryDSL restricted to allowed companies when restrict is true.
+func (s *AssetStore) QueryDSLForAllowedCompanies(dsl, typ string, taskID int64, allowed []int64, restrict bool, limit, offset int) ([]*Asset, error) {
+	if restrict && len(allowed) == 0 {
+		return []*Asset{}, nil
+	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -584,9 +608,9 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 		args = append(args, taskID)
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
 	}
-	if companyID > 0 {
-		args = append(args, companyID)
-		where += fmt.Sprintf(" AND company_id = $%d", len(args))
+	if restrict {
+		args = append(args, formatBigintArray(allowed))
+		where += fmt.Sprintf(" AND company_id = ANY($%d::bigint[])", len(args))
 	}
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +

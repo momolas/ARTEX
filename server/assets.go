@@ -112,6 +112,15 @@ func (s *Server) listCompanies(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, "listCompanies", err)
 		return
 	}
+	if p := principalFromRequest(r); p != nil && !p.Unrestricted {
+		filtered := make([]*db.CompanyWithScope, 0, len(companies))
+		for _, c := range companies {
+			if p.AllowsCompany(c.ID) {
+				filtered = append(filtered, c)
+			}
+		}
+		companies = filtered
+	}
 	writeJSON(w, 200, companies)
 }
 
@@ -185,6 +194,9 @@ func (s *Server) getCompany(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid id")
 		return
 	}
+	if !s.requireCompanyTenant(w, r, id) {
+		return
+	}
 	c, err := cs.GetCompany(id)
 	if err != nil {
 		writeInternalErr(w, "getCompany", err)
@@ -215,6 +227,9 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeErr(w, 400, "invalid company id")
+		return
+	}
+	if !s.requireCompanyTenant(w, r, id) {
 		return
 	}
 	var req struct {
@@ -282,6 +297,9 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeErr(w, 400, "invalid id")
+		return
+	}
+	if !s.requireCompanyTenant(w, r, id) {
 		return
 	}
 	var req struct {
@@ -370,24 +388,44 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 	// beyond the last row can return an empty page without an expensive scan.
 	total := 0
 
+	p := principalFromRequest(r)
+	restricted := p != nil && !p.Unrestricted
+
 	if dsl := q.Get("dsl"); dsl != "" {
 		if err := db.ValidateDSL(dsl); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		// task_id scopes the DSL search to a task's assets (the task detail
-		// "test assets" search); 0 means the global asset view. company_id
-		// narrows it to one company (the sidebar switcher). Both are applied as
-		// SQL clauses next to the compiled DSL, never pasted into the DSL text.
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
 		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
-		total, err = as.CountDSLForCompany(dsl, typ, taskID, companyID)
+		if companyID > 0 && !s.requireCompanyTenant(w, r, companyID) {
+			return
+		}
+		if taskID > 0 && !s.requireTaskTenant(w, r, taskID) {
+			return
+		}
+		var allowed []int64
+		restrictCompanies := false
+		if companyID > 0 {
+			allowed = []int64{companyID}
+			restrictCompanies = true
+		} else if restricted {
+			allowed = p.CompanyIDs
+			restrictCompanies = true
+		}
+		total, err = as.CountDSLForAllowedCompanies(dsl, typ, taskID, allowed, restrictCompanies)
 		if err == nil && offset < total {
-			assets, err = as.QueryDSLForCompany(dsl, typ, taskID, companyID, limit, offset)
+			assets, err = as.QueryDSLForAllowedCompanies(dsl, typ, taskID, allowed, restrictCompanies, limit, offset)
 		}
 	} else {
 		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
+		if companyID > 0 && !s.requireCompanyTenant(w, r, companyID) {
+			return
+		}
+		if taskID > 0 && !s.requireTaskTenant(w, r, taskID) {
+			return
+		}
 		switch {
 		case companyID > 0:
 			total, err = as.CountByCompany(companyID, typ)
@@ -398,6 +436,11 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 			total, err = as.CountByTask(taskID, typ)
 			if err == nil && offset < total {
 				assets, err = as.QueryByTask(taskID, typ, limit, offset)
+			}
+		case restricted:
+			total, err = as.CountByCompanies(p.CompanyIDs, typ)
+			if err == nil && offset < total {
+				assets, err = as.QueryByCompanies(p.CompanyIDs, typ, limit, offset)
 			}
 		default:
 			if typ == "" {
@@ -433,8 +476,14 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var counts map[string]int
 	var err error
+	p := principalFromRequest(r)
 	if taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64); taskID > 0 {
+		if !s.requireTaskTenant(w, r, taskID) {
+			return
+		}
 		counts, err = as.CountsByTypeForTask(taskID)
+	} else if p != nil && !p.Unrestricted {
+		counts, err = as.CountsByTypeForCompanies(p.CompanyIDs)
 	} else {
 		counts, err = as.CountsByType()
 	}
@@ -465,6 +514,19 @@ func (s *Server) deleteAssets(w http.ResponseWriter, r *http.Request) {
 	if len(req.IDs) == 0 {
 		writeErr(w, 400, "ids required")
 		return
+	}
+	if p := principalFromRequest(r); p != nil && !p.Unrestricted {
+		existing, err := as.GetByIDs(req.IDs)
+		if err != nil {
+			writeInternalErr(w, "deleteAssets", err)
+			return
+		}
+		for _, a := range existing {
+			if !p.AllowsCompanyPtr(a.CompanyID) {
+				writeErr(w, http.StatusForbidden, "Forbidden: cannot delete asset outside user company scope")
+				return
+			}
+		}
 	}
 	deleted, err := as.DeleteByIDs(req.IDs)
 	if err != nil {

@@ -193,13 +193,10 @@ type FindingFilter struct {
 	// Empty = do not filter by asset.
 	AssetScope string
 	// Company narrows to one company (the sidebar switcher), independent of
-	// AssetScope so the asset tree keeps it. A finding belongs to company C when
-	// one of its live assets has company_id = C, or, when it has no live asset,
-	// when its task has a task_scope row of kind 'company' for C. A finding with
-	// no live asset and no such task scope shows only under "all companies".
-	// A company id that does not exist, or is not a number, matches nothing.
-	// Empty = do not filter by company. An AssetScope of c:<id> means the same.
+	// AssetScope so the asset tree keeps it.
 	Company string
+	// AllowedCompanyIDs enforces multi-tenant RBAC when non-nil (empty slice matches nothing).
+	AllowedCompanyIDs *[]int64
 
 	// The three below are resolved from AssetScope by applyAssetScope; callers
 	// do not set them.
@@ -293,6 +290,9 @@ func (f FindingFilter) where() (string, []any) {
 				SELECT 1 FROM task_scope ts
 				WHERE ts.task_id = f.task_id AND ts.kind = 'company' AND ts.company_id = $%d
 			)))`, anchored, len(args)))
+	}
+	if f.AllowedCompanyIDs != nil {
+		conds = append(conds, findingTenantCondition(&args, *f.AllowedCompanyIDs))
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := escapeLikePattern(query)
@@ -597,7 +597,11 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		q = `SELECT ` + cols + `
 			FROM findings f
 			LEFT JOIN tasks t ON f.task_id = t.id
-			WHERE f.id IN (` + strings.Join(ph, ",") + `)
+			WHERE f.id IN (` + strings.Join(ph, ",") + `)`
+		if f.AllowedCompanyIDs != nil {
+			q += ` AND ` + findingTenantCondition(&args, *f.AllowedCompanyIDs)
+		}
+		q += `
 			` + order
 	} else {
 		scoped, err := d.applyAssetScope(f)
@@ -786,6 +790,40 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	return f, nil
+}
+
+func findingTenantCondition(args *[]any, allowed []int64) string {
+	if len(allowed) == 0 {
+		return "FALSE"
+	}
+	*args = append(*args, formatBigintArray(allowed))
+	ph := fmt.Sprintf("$%d::bigint[]", len(*args))
+	return fmt.Sprintf(`(
+		f.company_id = ANY(%s)
+		OR EXISTS (
+			SELECT 1 FROM jsonb_array_elements_text(COALESCE(f.asset_ids, '[]'::jsonb)) e(v)
+			JOIN assets a ON a.id = e.v::bigint
+			WHERE a.company_id = ANY(%s)
+		)
+		OR EXISTS (
+			SELECT 1 FROM task_scope ts
+			WHERE ts.task_id = f.task_id AND ts.kind = 'company' AND ts.company_id = ANY(%s)
+		)
+	)`, ph, ph, ph)
+}
+
+// FindingBelongsToAnyCompany reports whether finding id belongs to at least one
+// company in allowed (direct company_id, linked asset, or task_scope).
+func (d *DB) FindingBelongsToAnyCompany(id int64, allowed []int64) (bool, error) {
+	if len(allowed) == 0 {
+		return false, nil
+	}
+	var args []any
+	args = append(args, id)
+	cond := findingTenantCondition(&args, allowed)
+	var ok bool
+	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM findings f WHERE f.id = $1 AND `+cond+`)`, args...).Scan(&ok)
+	return ok, err
 }
 
 // DeleteFinding removes a finding entirely: the standalone findings row and its

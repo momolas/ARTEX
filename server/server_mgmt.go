@@ -241,6 +241,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid task id")
 		return
 	}
+	if tid, perr := strconv.ParseInt(id, 10, 64); perr == nil && !s.requireTaskTenant(w, r, tid) {
+		return
+	}
 	var opts DeleteTaskOptions
 	if err := decode(w, r, &opts); err != nil && err != io.EOF {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
